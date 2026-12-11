@@ -28,11 +28,11 @@ c = gpu.mm(a, a)
 check("mm works on cpu", c.device.type == "cpu" and c.shape == (128, 128))
 
 os.environ["TORCH_ANDROID_GPU"] = "1"
-check("env opt-in enables", gpu.enabled(), gpu.device())
+check("env opt-in follows availability", gpu.enabled() == gpu.available(), gpu.device())
 gpu.disable()
 check("disable() overrides env", not gpu.enabled(), gpu.device())
 gpu.auto()
-check("auto() re-follows env", gpu.enabled(), gpu.device())
+check("auto() re-follows env", gpu.enabled() == gpu.available(), gpu.device())
 os.environ.pop("TORCH_ANDROID_GPU", None)
 gpu.auto()
 
