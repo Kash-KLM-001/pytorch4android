@@ -1,0 +1,84 @@
+name: native
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: build + load (linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make -C c host
+      - name: Load the module (no GL context needed)
+        run: make -C c check
+      - name: Symbols
+        run: |
+          nm -D --defined-only c/_gles.so | awk '$2=="T"{print $3}' | sort
+
+  android:
+    name: cross-compile (android arm64, API 24)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Termux CPython 3.14 headers + libpython
+        run: |
+          chmod +x ci/fetch_termux_python.sh
+          ./ci/fetch_termux_python.sh ci/termux-python
+
+      - name: Build
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: make -C c android PY_PREFIX=ci/termux-python
+
+      - name: Verify the artifact
+        run: |
+          so=c/_gles.cpython-314-aarch64-linux-android.so
+          file "$so"
+          readelf -h "$so" | grep -E 'Class|Machine'
+          readelf -d "$so" | grep NEEDED
+          test -s "$so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gles-android-arm64
+          path: c/_gles.cpython-314-aarch64-linux-android.so
+          if-no-files-found: error
+
+  python:
+    name: python package tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU torch
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch numpy --index-url https://download.pytorch.org/whl/cpu
+      - name: Compile check
+        run: python -m py_compile extra/torch_android/*.py build.py test_gpu_module.py
+      - name: Unit tests (GPU tests self-skip without Vulkan)
+        env:
+          PYTHONPATH: extra
+        run: python test_gpu_module.py
+      - name: CLI
+        env:
+          PYTHONPATH: extra
+        run: python -m torch_android --json

@@ -1,0 +1,20 @@
+# build artifacts / extracted payloads
+stage/
+dist/
+root/
+deps/
+et/
+__pycache__/
+*.pyc
+*.so
+*.o
+*.a
+*.whl
+*.deb
+*.aar
+/tmp/
+# local test venvs
+*.egg-info/
+
+*.tar.xz
+*.tar

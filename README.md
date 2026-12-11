@@ -1,0 +1,247 @@
+# torch 2.15.0 for Android — self-contained wheel
+
+> **Safety warning (I caused a device restart learning this):** this phone has
+> ~1.1 GB RAM free and ONE shared GPU memory pool that SurfaceFlinger also
+> draws the UI from. A benchmark at n=2048 with repeated iterations drove the
+> device into swap thrash (load average ~30) and restarted it.
+> **Never run GPU work above n=1024 on this device, and prefer n<=512.**
+> Use `safe_bench.py` (RLIMIT_AS 4 GB, 1500 MB RSS abort, MemAvailable gate,
+> hard n cap, pauses between sizes). If the screen stutters, stop immediately.
+
+Repacked from Termux's `python-torch 2.15.0` (aarch64, bionic) into a
+relocatable wheel. No source build.
+
+**File:** `dist/torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl`
+
+## Install
+
+```bash
+python -m venv ~/torch-venv
+source ~/torch-venv/bin/activate
+pip install dist/torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl
+python -c "import torch; print(torch.__version__, torch.rand(3,3).sum())"
+python -m torch_android                # threads, RAM, RSS, recommendation
+```
+
+## GPU as an option (default: CPU)
+
+The wheel ships `torch_android.gpu`, an explicit opt-in switch. CPU is always
+the default; nothing touches the GPU until you ask.
+
+```python
+import torch
+from torch_android import gpu
+
+gpu.available()     # True -> this build has the Vulkan backend
+gpu.status()        # device, mode, min_n, free RAM, fail counter
+
+gpu.enable()        # opt in  -> device "vulkan"
+gpu.disable()       # opt out -> device "cpu" (also wins over the env var)
+
+x = torch.randn(512, 512)
+y = gpu.mm(x, x)    # CPU for small k; Vulkan for k >= min_n; CPU on any error
+y = gpu.run(lambda t: t.relu(), x)   # pure op, CPU fallback, result on CPU
+print(y.device, y.shape)
+
+gpu.benchmark((128, 256, 512))       # one shot per size, refuses n > 1024
+```
+
+Environment form (no code change):
+
+```bash
+TORCH_ANDROID_GPU=1 python app.py                 # opt in
+TORCH_ANDROID_GPU_MIN_N=512 python app.py         # GPU only above k=512
+```
+
+Rules built into the module: results always come back on CPU, two consecutive
+GPU errors trip a circuit breaker back to CPU, `n` is capped at 1024, and
+`disable()` overrides `TORCH_ANDROID_GPU=1`. `benchmark()` requires
+`enable()` (or `force=True`).
+
+**Honest performance:** on this device (PowerVR GE8320, 8×A53) the CPU still
+wins — measured n=512: CPU 62.7 ms vs Vulkan 89.5 ms. Use the GPU switch for
+offloading or for ops where it helps, not on the assumption it is faster here.
+
+## Faster + lighter (2 GB phones, Oppo A3s class)
+
+`torch_android.perf` does the tuning that actually moves numbers on bionic.
+Measured on an 8×A53 device (import floor: **203 MB RSS**, **~2.8 GB VmPeak**):
+
+| threads | n=128 | n=256 | n=512 | RSS |
+|---:|---:|---:|---:|---:|
+| 1 | 1.41 ms | 9.27 ms | 46.30 ms | 207 MB |
+| 2 | 2.00 ms | 10.55 ms | 45.63 ms | 207 MB |
+| 4 | 1.07 ms | 6.58 ms | 46.90 ms | 207 MB |
+| 8 | 0.80 ms | 7.05 ms | 46.28 ms | 207 MB |
+
+Thread count barely changes RSS (and `malloc_trim`/`MALLOC_*` do not exist on
+bionic). It changes *speed* by ~15–20% and changes how hard the OS is hit.
+
+`import torch_android` already applies the cheap part (`perf.light()`: threads
+by RAM, interop threads 1). The full profile stays explicit:
+
+```python
+import torch
+from torch_android import perf
+
+perf.setup()       # threads by RAM, no_grad, GPU off  (recommended default)
+perf.light()       # only threads + interop (already run by `import`)
+perf.lowmem()      # aggressive: 2 threads, no grad, GPU off
+perf.info()        # RSS / VmPeak / free RAM / recommended threads
+perf.autotune()    # measure 1/2/4/8 threads, keep the fastest (capped on 2 GB)
+perf.budget_ok(extra_mb=200)   # is there room for 200 MB more?
+
+with perf.inference():         # inference_mode + freed temporaries
+    y = model(x)
+
+w = perf.load("model.pt")      # mmap + weights_only: no duplicate weight copy
+```
+
+CLI:
+
+```bash
+python -m torch_android               # diagnose
+python -m torch_android --lowmem      # apply the 2 GB profile
+python -m torch_android --lowmem --tune
+```
+
+Environment: `TORCH_ANDROID_THREADS=2`, `TORCH_ANDROID_LOWMEM=1`.
+
+### What this does and does not fix
+
+| Helps | Why |
+|---|---|
+| `perf.setup()` / `lowmem()` | caps threads, disables autograd bookkeeping, turns GPU off |
+| `perf.inference()` | no graph/version counters, temporaries freed |
+| `perf.load(..., mmap=True)` | weights page from disk; one copy instead of two |
+| float32 + `.contiguous()` | A53 has no fast fp16/fp64; packed BLAS wants contiguous |
+| `perf.budget_ok()` | refuse work that would push the OS into LMK |
+
+| Cannot fix by packaging | Reality |
+|---|---|
+| 203 MB import floor | `libtorch_cpu` is 124 MB; needs a custom minimal build |
+| `MALLOC_ARENA_MAX`, `malloc_trim` | glibc-only; bionic uses Scudo/jemalloc, no tuneable |
+| GPU on a 2 GB phone | shared with the compositor; keep it off |
+| 3 GB virtual reservation | address space only; Android overcommit makes it fine |
+
+### Oppo A3s checklist (2 GB, Android 8.1)
+
+1. **Architecture first:** `getprop ro.product.cpu.abilist` must contain
+   `arm64-v8a`, and `uname -m` must be `aarch64`. Some A3s units run a 32-bit
+   userspace; an aarch64 wheel cannot load there and nothing can fix that.
+2. Android 8.1 = API 27 ≥ the wheel's API 24 floor, so it is allowed; the
+   runtime still has to be Termux's bionic **CPython 3.14**.
+3. Budget: ~**215 MB** installed (headers stripped from the wheel), ~**205 MB**
+   RSS just to import. With ColorOS leaving ~700–900 MB, keep model weights
+   under ~50 MB, use `perf.load()` (mmap), and never hold two copies. For
+   anything bigger, export to ExecuTorch/ONNX and run it outside CPython.
+4. Storage: the wheel is **64.5 MB** (down from 74.7 MB) because `torch/include`
+   (57 MB of C++ headers) is dropped by default. `SLIM=0 python3 build.py`
+   keeps it.
+
+## What makes it portable
+
+The Termux deb expects `$PREFIX/lib` to exist (`/data/data/com.termux/...`).
+This wheel does not:
+
+* every non-system shared library is bundled in `torch/lib/`
+  (`libc++_shared`, `libopenblas`, `libprotobuf`, all ~80 `libabsl_*`,
+  `libutf8_validity`, `libandroid-execinfo`);
+* every ELF has `RUNPATH` rewritten —
+  `torch/lib/*.so` → `$ORIGIN`, `torch/_C*.so` → `$ORIGIN/lib`;
+* Termux paths inside Python sources are stripped.
+
+Left to the OS on purpose: `libc`, `libm`, `libdl`, `liblog`,
+`libvulkan`, `libz`, `libpython3.14` (already loaded by the host
+interpreter, so `NEEDED` is satisfied by the running process).
+
+## Backends: what is really in this binary
+
+| Backend | Status | Notes |
+|---|---|---|
+| CPU | works | OpenBLAS, ARMv8 |
+| **Vulkan** | **compiled in** | `torch.is_vulkan_available()`, `device="vulkan"` |
+| CUDA / ROCm / XPU / MPS | absent | no GPU libs on Android |
+| OpenCL | **does not exist** in torch | never an upstream ATen backend |
+| OpenGL / OpenGL ES | **does not exist** in torch | no compute path |
+
+The Vulkan backend is the mobile one (`aten/src/ATen/native/vulkan`):
+`libtorch_cpu.so` links `libvulkan.so` and exposes the `Vulkan`
+dispatch key. Use it directly, or through the opt-in `torch_android.gpu`
+wrapper above:
+
+```python
+import torch
+print(torch.is_vulkan_available())
+x = torch.rand(1024, 1024, device="vulkan")
+y = x @ x                      # supported ops only
+z = y.to("cpu")                # bring back before numpy()
+```
+
+Constraints (real, not fixable by packaging):
+
+* Needs a working Vulkan 1.0/1.1 driver. Android 7.0+ ships the loader
+  (`/system/lib64/libvulkan.so`) but the vendor driver quality on old
+  Mali/Adreno/PowerVR parts is hit-or-miss.
+* Only a subset of ops have Vulkan kernels. Anything unsupported either
+  falls back to CPU or raises.
+* Device-to-host copies are slow; keep tensors on the GPU between ops.
+* `VULKAN_AUTOMATIC_GPU_TRANSFER=1` lets it move inputs automatically.
+
+For general GPU inference on Android, ExecuTorch
+(`org.pytorch:executorch-android` + Vulkan delegate) is the supported
+path; this wheel is for *Python* on the phone.
+
+## "Any Android IDE" — the honest limit
+
+A wheel is a Python artifact, not an IDE feature. It installs where a
+**bionic CPython 3.14** runs `pip`:
+
+| Runtime | Works? | Why |
+|---|---|---|
+| Termux / Termux-based editors (Acode, Squircle, any editor that shells out to `python`) | yes | bionic CPython 3.14, `android-24-arm64_v8a` |
+| Pydroid 3 | no | Python 3.13, different ABI, does not export CPython symbols |
+| Chaquopy (Android Studio plugin) | no | its own CPython + its own wheel repo |
+| UserLAnd / Debian PRoot | no | glibc, not bionic |
+
+There is no single binary that satisfies all of them: each runtime embeds
+a different CPython build with a different ABI and symbol set. Also,
+`cp314-cp314` is required — a genuine `abi3` (cp38+) torch wheel is
+impossible because PyTorch 2.15 needs Python ≥3.11, uses no
+`Py_LIMITED_API`, and `torch_python` is pybind11 bound to non-stable
+non-stable CPython C++ APIs.
+
+## Repo layout and native builds
+
+```
+build.py                  repack the Termux torch deb -> pip wheel
+extra/torch_android/      Python add-ons shipped in the wheel (gpu, perf, CLI)
+c/glesmm.c                OpenGL ES 3.1 compute matmul, CPython extension
+c/gpu_math.py             safe Python wrapper (resident buffers, budget, chunking)
+c/Makefile                host + Android NDK builds
+ci/fetch_termux_python.sh fetch Termux CPython 3.14 headers + libpython for the NDK build
+.github/workflows/        CI: linux build+load, Android arm64 cross-compile, py tests
+```
+
+Build the native module:
+
+```bash
+make -C c host        # _gles.so for the current machine
+./ci/fetch_termux_python.sh
+ANDROID_NDK_HOME=/path/to/ndk make -C c android
+```
+
+The Android artifact is
+`c/_gles.cpython-314-aarch64-linux-android.so` (API 24+). It needs
+`libpython3.14.so` at link time because the Android linker does not export
+CPython's symbols to a dlopen'd extension; at runtime the host interpreter
+already provides it, so it is not bundled.
+
+The **wheel** itself is not built in CI: `build.py` needs the Termux
+`python-torch` payload (266 MB) plus the Termux dependency debs, so it is run
+locally with `REUSE=1 python3 build.py`. CI compiles and tests the native
+code and the Python package.
+
+Licensing: this repo's scripts are MIT (see `LICENSE`). The repacked wheel
+contains PyTorch (BSD-3-Clause) and Termux-built dependencies under their own
+licenses; nothing is recompiled, only repackaged.
