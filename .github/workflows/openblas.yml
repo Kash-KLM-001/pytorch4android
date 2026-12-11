@@ -1,0 +1,75 @@
+name: openblas
+
+# Rebuild libopenblas.so for Android aarch64 from source, in GitHub Actions.
+#
+#   dynamic  runtime CPU dispatch (ARMV8, CORTEXA53, CORTEXA57, NEOVERSEN1,
+#            THUNDERX, THUNDERX2T99, TSV110, EMAG8180, THUNDERX3T110) -> all phones
+#   a53      Cortex-A53 only (smaller .so, tuned for this class of SoC)
+#   generic  plain ARMV8 baseline
+#
+# LAPACK is built too: OpenBLAS compiles its f2c-translated C LAPACK with
+# -DC_LAPACK=ON, so no Fortran cross compiler is required.
+
+on:
+  push:
+    paths:
+      - "ci/openblas/**"
+      - ".github/workflows/openblas.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: openblas (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [dynamic, a53, generic]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: NDK r27c
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Fetch OpenBLAS 0.3.34
+        run: |
+          curl -fL --retry 3 -o ob.tar.gz \
+            https://github.com/OpenMathLib/OpenBLAS/archive/refs/tags/v0.3.34.tar.gz
+          tar xf ob.tar.gz
+          ls -d OpenBLAS-0.3.34
+
+      - name: Build
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          chmod +x ci/openblas/*.sh
+          ./ci/openblas/build_android.sh ${{ matrix.variant }}
+
+      - name: Verify drop-in compatibility
+        run: ./ci/openblas/verify_android.sh dist/${{ matrix.variant }}/libopenblas.so
+
+      - name: Summary
+        run: |
+          so=dist/${{ matrix.variant }}/libopenblas.so
+          {
+            echo "### openblas ${{ matrix.variant }}"
+            echo ""
+            echo "- size: $(stat -c%s "$so") bytes"
+            echo "- sha256: $(sha256sum "$so" | cut -d' ' -f1)"
+            echo "- $(strings -a "$so" | grep -m1 '^OpenBLAS [0-9]')"
+            echo "- LAPACKE symbols: $(nm -D --defined-only "$so" | grep -c ' LAPACKE_')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openblas-android-arm64-${{ matrix.variant }}
+          path: dist/${{ matrix.variant }}/libopenblas.so
+          if-no-files-found: error
