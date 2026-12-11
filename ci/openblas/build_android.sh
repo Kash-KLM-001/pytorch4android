@@ -31,6 +31,17 @@ esac
 test -f "$ndk/build/cmake/android.toolchain.cmake" || {
   echo "NDK toolchain not found under $ndk" >&2; exit 1; }
 
+f="$src/cmake/arch.cmake"
+grep -q "pytorch4android: phone cores only" "$f" || cat >> "$f" <<'EOF'
+
+# pytorch4android: phone cores only. arch.cmake adds ARMV8SVE/A64FX/ARMV9SME
+# for new compilers; those are server/Fugaku kernels, no phone ships SVE/SME,
+# and the v0.3.34 tarball is missing the .S includes ARMV9SME needs.
+if (DYNAMIC_ARCH AND ARM64)
+  set(DYNAMIC_CORE ARMV8 CORTEXA53 CORTEXA57 THUNDERX THUNDERX2T99 TSV110 EMAG8180 NEOVERSEN1 THUNDERX3T110)
+endif()
+EOF
+
 # Keep the LAPACK part fast but small-phone friendly:
 #  -O3 for the C/f2c code, no semantic interposition so internal BLAS calls
 #  bind locally instead of through the PLT.
@@ -61,4 +72,10 @@ test -s "$so" || { echo "build produced no $so" >&2; exit 1; }
 
 mkdir -p "$out"
 cp -f "$so" "$out/libopenblas.so"
+
+# Termux ships stripped libraries; 41 MB of symtab is dead weight on a phone.
+strip_bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+if [ -x "$strip_bin" ]; then
+  "$strip_bin" --strip-unneeded "$out/libopenblas.so"
+fi
 echo "built $out/libopenblas.so ($(stat -c%s "$out/libopenblas.so") bytes)"
