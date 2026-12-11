@@ -1,5 +1,7 @@
 # torch 2.15.0 for Android — self-contained wheel
 
+[![native](https://github.com/Kash-KLM-001/pytorch4android/actions/workflows/native.yml/badge.svg)](https://github.com/Kash-KLM-001/pytorch4android/actions/workflows/native.yml)
+
 > **Safety warning (I caused a device restart learning this):** this phone has
 > ~1.1 GB RAM free and ONE shared GPU memory pool that SurfaceFlinger also
 > draws the UI from. A benchmark at n=2048 with repeated iterations drove the
