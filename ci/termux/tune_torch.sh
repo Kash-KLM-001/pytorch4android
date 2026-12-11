@@ -29,14 +29,17 @@ p = sys.argv[1]
 s = open(p).read()
 
 flags = (
-    "-DCMAKE_C_FLAGS_RELEASE=-O3 -march=armv8-a+simd+crc\n"
-    "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -march=armv8-a+simd+crc"
+    "-DCMAKE_C_FLAGS_RELEASE=-O3;-march=armv8-a+simd\n"
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O3;-march=armv8-a+simd"
 )
 
 if "-DMI_NO_OPT_ARCH=ON" not in s:
     sys.exit("MI_NO_OPT_ARCH not found; recipe changed upstream")
 
-# replace the MI_NO_OPT_ARCH line with the tuned release flags
+# replace the MI_NO_OPT_ARCH line with the tuned release flags.
+# NOTE: TERMUX_PKG_EXTRA_CONFIGURE_ARGS is expanded unquoted, so a value with
+# a space would split into two argv entries. CMake lists (";") keep it one
+# token and still expand to "-O3 -march=armv8-a+simd" in the compile line.
 s = s.replace("-DMI_NO_OPT_ARCH=ON", flags, 1)
 
 # make sure our flags are the last -O/-march on the command line
