@@ -18,11 +18,13 @@ Strategy
 import base64, hashlib, io, lzma, os, shutil, struct, subprocess, sys, tarfile, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-P = os.path.join(ROOT, "root/data/data/com.termux/files/usr/lib/python3.14/site-packages")
-TERMUX_LIB = "/data/data/com.termux/files/usr/lib"
-STAGE = os.path.join(ROOT, "stage")
-DEPS = os.path.join(ROOT, "deps")
-OUT = os.path.join(ROOT, "dist")
+# Env overrides let CI repack a tree extracted from a fresh python-torch deb.
+P = os.environ.get("TORCH_SITE_PACKAGES") or os.path.join(
+    ROOT, "root/data/data/com.termux/files/usr/lib/python3.14/site-packages")
+TERMUX_LIB = os.environ.get("TERMUX_LIB") or "/data/data/com.termux/files/usr/lib"
+STAGE = os.environ.get("STAGE") or os.path.join(ROOT, "stage")
+DEPS = os.environ.get("DEPS") or os.path.join(ROOT, "deps")
+OUT = os.environ.get("OUT") or os.path.join(ROOT, "dist")
 VER = "2.15.0"
 TAG_PLAT = "android_24_arm64_v8a"
 WHEEL_NAME = f"torch-{VER}-cp314-cp314-{TAG_PLAT}.whl"

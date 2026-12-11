@@ -1,0 +1,152 @@
+name: torch-rebuild
+
+# Compile the whole of PyTorch 2.15.0 for Android (bionic, aarch64, API 24)
+# inside GitHub Actions, then repack it into a pip wheel.
+#
+# This runs Termux's own package-builder container, i.e. exactly the
+# environment that produced the wheel we ship: NDK r30, Termux sysroot,
+# Termux's ANDROID_NO_TERMUX patches, BUILD_PYTHON=ON, USE_DISTRIBUTED=ON,
+# USE_VULKAN=ON, static libomp. Only two things can change:
+#   openblas: which libopenblas.so gets bundled (dynamic = all phone CPUs)
+#   tune:     vanilla keeps the recipe untouched; tuned adds -O3 and
+#             -march=armv8-a+simd+crc and enables arch-specific opts
+
+on:
+  workflow_dispatch:
+    inputs:
+      tune:
+        description: "vanilla = exact Termux flags, tuned = -O3 + arch optimisations"
+        type: choice
+        default: vanilla
+        options: [vanilla, tuned]
+      openblas:
+        description: "libopenblas.so to bundle"
+        type: choice
+        default: dynamic
+        options: [dynamic, a53, generic, stock]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: torch 2.15.0 (${{ inputs.tune }}, openblas=${{ inputs.openblas }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: NDK r27c (for the tuned OpenBLAS)
+        if: inputs.openblas != 'stock'
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+          add-to-path: false
+
+      - name: Fetch and build OpenBLAS ${{ inputs.openblas }}
+        if: inputs.openblas != 'stock'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          curl -fL --retry 3 -o ob.tar.gz \
+            https://github.com/OpenMathLib/OpenBLAS/archive/refs/tags/v0.3.34.tar.gz
+          tar xf ob.tar.gz
+          chmod +x ci/openblas/*.sh
+          ./ci/openblas/build_android.sh ${{ inputs.openblas }}
+          ./ci/openblas/verify_android.sh dist/${{ inputs.openblas }}/libopenblas.so
+          mkdir -p obbuild
+          cp dist/${{ inputs.openblas }}/libopenblas.so obbuild/libopenblas.so
+
+      - name: Pull the Termux package builder image
+        run: docker pull ghcr.io/termux/package-builder:latest
+
+      - name: Clone termux-packages and patch the recipe
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages /tmp/tp
+          chmod +x ci/termux/tune_torch.sh
+          ./ci/termux/tune_torch.sh /tmp/tp ${{ inputs.tune }}
+
+      - name: Build python-torch in the Termux builder
+        env:
+          CI: "true"
+        run: |
+          cd /tmp/tp
+          ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" -a aarch64 python-torch
+          ls -la output/
+
+      - name: Extract the new torch + its shared-library deps
+        run: |
+          mkdir -p root tlib
+          deb=$(ls /tmp/tp/output/python-torch_*.deb | head -1)
+          echo "deb: $deb"
+          dpkg-deb -x "$deb" root
+          # every dep that -I installed lives in the builder sysroot
+          docker cp termux-package-builder:/data/data/com.termux/files/usr/lib tlib
+          ls tlib | wc -l
+          du -sh root tlib
+
+      - name: Swap in the tuned libopenblas
+        if: inputs.openblas != 'stock'
+        run: |
+          cp -f obbuild/libopenblas.so tlib/libopenblas.so
+          ls -l tlib/libopenblas.so
+          file tlib/libopenblas.so
+
+      - name: Repack the wheel
+        env:
+          SLIM: "1"
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf
+          P="$PWD/root/data/data/com.termux/files/usr/lib/python3.14/site-packages"
+          test -d "$P/torch" || { echo "torch not in the deb"; exit 1; }
+          TORCH_SITE_PACKAGES="$P" \
+          TERMUX_LIB="$PWD/tlib" \
+          STAGE="$PWD/stage" \
+          OUT="$PWD/dist" \
+          python3 build.py
+          ls -l dist/
+
+      - name: Verify the wheel
+        run: |
+          whl=$(ls dist/*.whl | head -1)
+          python3 - "$whl" <<'PY'
+          import sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          names = z.namelist()
+          print("files:", len(names))
+          for must in ("torch/__init__.py", "torch/_C.cpython-314-aarch64-linux-android.so",
+                       "torch/lib/libtorch_cpu.so", "torch/lib/libopenblas.so"):
+              print(("ok  " if must in names else "MISS"), must)
+          import hashlib
+          print("sha256:", hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())
+          PY
+
+      - name: Summary
+        run: |
+          whl=$(ls dist/*.whl | head -1)
+          {
+            echo "### torch 2.15.0 rebuilt for Android"
+            echo ""
+            echo "- wheel: $(basename "$whl"), $(stat -c%s "$whl") bytes"
+            echo "- tune: ${{ inputs.tune }}"
+            echo "- openblas: ${{ inputs.openblas }}"
+            echo "- $(strings -a stage/torch/lib/libopenblas.so | grep -m1 '^OpenBLAS [0-9]')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: torch-2.15.0-android-${{ inputs.tune }}-openblas-${{ inputs.openblas }}
+          path: |
+            dist/*.whl
+            stage/torch/lib/libtorch_cpu.so
+            stage/torch/lib/libopenblas.so
+          if-no-files-found: error
