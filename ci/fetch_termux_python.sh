@@ -15,10 +15,13 @@ mkdir -p "$dest"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-index="$repo/dists/stable/main/binary-aarch64/Packages.xz"
+index="$repo/dists/stable/main/binary-aarch64/Packages"
 echo "index: $index"
-curl -fsSL "$index" -o "$work/Packages.xz"
-xz -dc "$work/Packages.xz" > "$work/Packages"
+if ! curl -fsSL "$index" -o "$work/Packages"; then
+  echo "plain index missing, trying .gz"
+  curl -fsSL "$index.gz" -o "$work/Packages.gz"
+  gzip -dc "$work/Packages.gz" > "$work/Packages"
+fi
 
 # pick the newest `python` package (exact name, not python-static etc.)
 python3 - "$work/Packages" "$work/url" <<'PY'
