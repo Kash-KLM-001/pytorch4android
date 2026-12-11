@@ -213,6 +213,64 @@ impossible because PyTorch 2.15 needs Python ≥3.11, uses no
 `Py_LIMITED_API`, and `torch_python` is pybind11 bound to non-stable
 non-stable CPython C++ APIs.
 
+## Rebuilt in GitHub Actions (nothing is compiled on the phone)
+
+### `libopenblas.so` — one binary for every ARMv8 phone
+
+[`.github/workflows/openblas.yml`](.github/workflows/openblas.yml) builds
+OpenBLAS 0.3.34 for `aarch64-linux-android24` with the NDK:
+
+- `-DDYNAMIC_ARCH=ON`: kernels for ARMV8, Cortex-A53, Cortex-A57, Neoverse-N1,
+  ThunderX/ThunderX2T99/ThunderX3T110, TSV110 and EMAG8180 in one `.so`,
+  selected at runtime. On the A3s `openblas_get_corename()` reports
+  `cortexa53`; on a Cortex-A76 phone it picks the Neoverse kernel.
+- `-DC_LAPACK=ON`: LAPACK/LAPACKE from OpenBLAS' f2c-translated **C**
+  sources, so no Fortran cross compiler is required. The result exports 2605
+  `LAPACKE_` symbols — the same count as the bundled library — including the
+  `sgesdd_`, `sgetrf_`, `dpotrf_`, `dorgqr_`, `sgeqrf_`, `ssyevd_`, `sgemm_`,
+  `dgemm_` and `sgemv_` entries `libtorch_cpu.so` imports.
+- `-O3 -fno-semantic-interposition`, `NO_AFFINITY`, `USE_LOCKING`, then
+  `llvm-strip`.
+
+Measured on the Oppo A3s (MT6765, 4 threads, best of 7, `torch.float32`):
+
+| matmul | bundled (generic ARMV8) | a53-only build | dynamic build |
+|---|---|---|---|
+| 128² | 1.24 ms | 0.82 ms | 0.65 ms |
+| 256² | 6.15 ms | 4.16 ms | 4.19 ms |
+| 512² | 44.7 ms | 29.8 ms | 29.7 ms |
+| 1024² | 346 ms | 229 ms | 226 ms |
+
+About **1.5× faster** on this SoC, with Cholesky/SVD/QR still correct. The
+a53-only build is 10.1 MB (the bundled one is 10.3 MB); the dynamic build is
+17.9 MB and matches it on this phone while staying tuned on other cores.
+
+```bash
+# download the artifact "openblas-android-arm64-dynamic" from the Actions run
+python tools/install_openblas.py ~/Download/libopenblas.so
+python tools/bench_openblas.py          # compare
+python tools/install_openblas.py --restore
+```
+
+The old file is kept as `libopenblas.so.orig`. The SONAME and symbol set are
+unchanged, so `libtorch_cpu.so` is not rebuilt for the swap.
+
+### PyTorch itself
+
+[`.github/workflows/torch-rebuild.yml`](.github/workflows/torch-rebuild.yml)
+(`workflow_dispatch`) compiles all of PyTorch 2.15.0 for Android inside
+Termux's package-builder container — the same NDK r30 + Termux sysroot +
+`ANDROID_NO_TERMUX` patches that produced the shipped wheel — and repacks the
+result into a wheel:
+
+| input | meaning |
+|---|---|
+| `tune=vanilla` | exact Termux flags (reproducible rebuild of the wheel) |
+| `tune=tuned` | `-O3`, `-march=armv8-a+simd+crc`, `MI_NO_OPT_ARCH` off |
+| `openblas=dynamic` | bundle the all-phones libopenblas above |
+
+It uploads `torch-2.15.0-*.whl`, `libtorch_cpu.so` and `libopenblas.so`.
+
 ## Repo layout and native builds
 
 ```
@@ -222,7 +280,10 @@ c/glesmm.c                OpenGL ES 3.1 compute matmul, CPython extension
 c/gpu_math.py             safe Python wrapper (resident buffers, budget, chunking)
 c/Makefile                host + Android NDK builds
 ci/fetch_termux_python.sh fetch Termux CPython 3.14 headers + libpython for the NDK build
-.github/workflows/        CI: linux build+load, Android arm64 cross-compile, py tests
+ci/openblas/              OpenBLAS 0.3.34 for Android (DYNAMIC_ARCH + C LAPACK)
+ci/termux/                recipe tuning for the full torch rebuild
+tools/                    benchmarks, libopenblas installer, memory probes
+.github/workflows/        native module, openblas, full torch rebuild
 ```
 
 Build the native module:
