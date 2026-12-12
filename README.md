@@ -280,8 +280,8 @@ It uploads `torch-2.15.0-*.whl`, `libtorch_cpu.so` and `libopenblas.so`.
 
 `pip` has no CPU-feature tag: a wheel can be tagged `android_24_arm64_v8a`
 but not "armv8.2 with dotprod". So per-tier wheels cannot be picked by pip.
-Instead, one wheel carries the baseline library plus one compressed zip per
-higher tier:
+Instead, one wheel carries one compressed zip per tier and no unpacked
+library:
 
 ```
 torch/lib/tiers/v80.zip            ARMv8.0 baseline (A53/A57/A72/A73)
