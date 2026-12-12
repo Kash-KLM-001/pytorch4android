@@ -8,17 +8,17 @@ name: torch-rebuild
 # Termux's ANDROID_NO_TERMUX patches, BUILD_PYTHON=ON, USE_DISTRIBUTED=ON,
 # USE_VULKAN=ON, static libomp. Only two things can change:
 #   openblas: which libopenblas.so gets bundled (dynamic = all phone CPUs)
-#   tune:     vanilla keeps the recipe untouched; tuned adds -O3 and
-#             -march=armv8-a+simd+crc and enables arch-specific opts
+#   tune:     vanilla keeps the recipe untouched; tuned adds -O3; v82/v86
+#             add ARMv8.2/8.6 ISA flags for the fat, self-selecting wheel
 
 on:
   workflow_dispatch:
     inputs:
       tune:
-        description: "vanilla = exact Termux flags, tuned = -O3 + arch optimisations"
+        description: "vanilla, tuned (v8.0 -O3), or a v8.2/v8.6 CPU tier"
         type: choice
         default: vanilla
-        options: [vanilla, tuned]
+        options: [vanilla, tuned, v82, v86]
       openblas:
         description: "libopenblas.so to bundle"
         type: choice
