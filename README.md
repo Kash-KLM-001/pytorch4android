@@ -266,10 +266,64 @@ result into a wheel:
 | input | meaning |
 |---|---|
 | `tune=vanilla` | exact Termux flags (reproducible rebuild of the wheel) |
-| `tune=tuned` | `-O3`, `-march=armv8-a+simd+crc`, `MI_NO_OPT_ARCH` off |
+| `tune=tuned` | `-O3`, `-march=armv8-a+simd` (v8.0 baseline, faster than `-Oz`) |
+| `tune=v82` | `-O3 -march=armv8.2-a+dotprod+fp16` |
+| `tune=v86` | `-O3 -march=armv8.6-a+dotprod+fp16+i8mm+bf16` |
 | `openblas=dynamic` | bundle the all-phones libopenblas above |
 
+The three tune variants are ABI-identical: same source, same feature switches,
+only `-march` differs, so their `libtorch_cpu.so` files are interchangeable.
+
 It uploads `torch-2.15.0-*.whl`, `libtorch_cpu.so` and `libopenblas.so`.
+
+### One wheel, three CPU tiers (self-selecting)
+
+`pip` has no CPU-feature tag: a wheel can be tagged `android_24_arm64_v8a`
+but not "armv8.2 with dotprod". So per-tier wheels cannot be picked by pip.
+Instead, one wheel carries the baseline library plus one compressed zip per
+higher tier:
+
+```
+torch/lib/libtorch_cpu.so          ARMv8.0 baseline (also the fallback)
+torch/lib/tiers/v82.zip            ARMv8.2 +dotprod +fp16
+torch/lib/tiers/v86.zip            ARMv8.6 +dotprod +fp16 +i8mm +bf16
+torch/lib/tiers/index.json         sha256 of each tier
+torch/_cpu_select.py               first-import selector
+```
+
+On the first `import torch`, `_cpu_select.activate()` intersects the
+`Features:` lines of every core in `/proc/cpuinfo` (so a big-core-only
+instruction can never SIGILL on a little core), picks the highest supported
+tier, streams that zip over `libtorch_cpu.so`, verifies its sha256, and
+records the choice in `torch/lib/.cpu_tier`. After `torch._C` has loaded,
+`prune()` deletes the tier zips. A read-only install simply keeps the v80
+baseline.
+
+The vendor name is irrelevant: Qualcomm, MediaTek/Helio, Exynos and Tensor all
+use ARM cores, and the split is by instruction set, not by brand.
+
+| wheel | download | installed, first import | after prune |
+|---|---|---|---|
+| full, single tier | 63.4 MB | 300 MB | 300 MB |
+| full, 3 tiers | 131.1 MB | 368 MB (300 + 67.8 MB of zips) | 300 MB |
+| lite, 3 tiers | 126.8 MB | 350 MB | ~254 MB |
+
+Lite drops `torch/_inductor`, `torch/_dynamo` and `torch/onnx`
+(`torch.compile` and ONNX export stop working). Add `--no-cache-dir` to pip to
+avoid also keeping the 131 MB wheel in `~/.cache/pip`.
+
+```bash
+# assemble from three CI artifacts, then install normally
+python tools/make_tiered_wheel.py torch-...-vanilla.whl \
+    --tier v82=libtorch_cpu-v82.so --tier v86=libtorch_cpu-v86.so \
+    -o torch-2.15.0-tiered.whl
+python tools/slim_wheel.py torch-2.15.0-tiered.whl   # optional lite
+```
+
+Caveat: the wheel is `cp314` and needs `libpython3.14.so`. Termux ships 3.14,
+so it works on any arm64 Android 7+ phone there. Pydroid 3 and QPython ship
+older CPython (3.11/3.12) and their sandboxes do not load native libraries
+from app storage, so they cannot use this wheel until they ship 3.14.
 
 ## Repo layout and native builds
 
