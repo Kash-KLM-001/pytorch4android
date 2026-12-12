@@ -1,0 +1,154 @@
+name: publish-torch-release
+
+# Assemble the four release wheels from the finished build artifacts and upload
+# them to the GitHub release.  This exists because uploading a 60-130 MB asset
+# from a phone on a mobile link dies at uploads.github.com (HTTP 408), while the
+# runner's link is fine.
+#
+# Inputs are the four torch-rebuild runs:
+#   vanilla  exact Termux flags            -> torch-2.15.0-...whl
+#   tuned    -O3 -march=armv8-a+simd       -> base for the tiered wheels
+#   v82      -march=armv8.2-a+dotprod+fp16 -> torch/lib/tiers/v82.zip
+#   v86      -march=armv8.6-a+...+i8mm+bf16 -> torch/lib/tiers/v86.zip
+
+on:
+  workflow_dispatch:
+    inputs:
+      vanilla_run:
+        description: "run id of the vanilla build (full wheel)"
+        default: "48797585840"
+      v80_run:
+        description: "run id of the tuned (ARMv8.0) build"
+        default: "48965822069"
+      v82_run:
+        description: "run id of the v8.2 build"
+        default: "48966354375"
+      v86_run:
+        description: "run id of the v8.6 build"
+        default: "48966359683"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  TAG: torch-2.15.0-android
+  DIST: torch-2.15.0
+  PLAT: cp314-cp314-android_24_arm64_v8a
+
+jobs:
+  publish:
+    name: assemble wheels and publish release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the four build artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf art && mkdir -p art
+          for pair in "vanilla:${{ inputs.vanilla_run }}" \
+                      "v80:${{ inputs.v80_run }}" \
+                      "v82:${{ inputs.v82_run }}" \
+                      "v86:${{ inputs.v86_run }}"; do
+            name=${pair%%:*}; run=${pair##*:}
+            echo "== $name: run $run"
+            for attempt in 1 2 3 4; do
+              gh run download "$run" -R "$GITHUB_REPOSITORY" -D "art/$name" && break
+              echo "retry $attempt"; sleep 10
+            done
+            find "art/$name" -name '*.whl' -o -name 'libtorch_cpu.so' | sort
+          done
+
+      - name: Assemble the four wheels
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VAN=$(find art/vanilla -name '*.whl' | head -1)
+          TUNE=$(find art/v80 -name '*.whl' | head -1)
+          L80=$(find art/v80 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L82=$(find art/v82 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L86=$(find art/v86 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          test -n "$VAN" && test -n "$TUNE" && test -n "$L80" && test -n "$L82" && test -n "$L86"
+          ls -l "$VAN" "$TUNE" "$L80" "$L82" "$L86"
+
+          cp "$VAN" "dist/$DIST-$PLAT.whl"
+          python3 tools/slim_wheel.py "dist/$DIST-$PLAT.whl" \
+                  -o "dist/$DIST-1-$PLAT.whl"
+          python3 tools/make_tiered_wheel.py "$TUNE" \
+                  --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" \
+                  -o "dist/$DIST-2-$PLAT.whl"
+          python3 tools/make_tiered_wheel.py "$TUNE" \
+                  --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" --lite \
+                  -o "dist/$DIST-3-$PLAT.whl"
+          ls -l dist
+
+      - name: Verify wheels (names, RECORD, tiers, dropped baseline)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, glob, hashlib, os, zipfile
+          from packaging.utils import parse_wheel_filename
+
+          def digest(data):
+              return "sha256=" + base64.urlsafe_b64encode(
+                  hashlib.sha256(data).digest()).rstrip(b"=").decode()
+
+          for whl in sorted(glob.glob("dist/*.whl")):
+              name = parse_wheel_filename(os.path.basename(whl))
+              z = zipfile.ZipFile(whl)
+              bad = z.testzip()
+              assert bad is None, (whl, bad)
+              rec = [n for n in z.namelist() if n.endswith(".dist-info/RECORD")][0]
+              checked = 0
+              for line in z.read(rec).decode().splitlines():
+                  if not line:
+                      continue
+                  path, h, size = line.rsplit(",", 2)
+                  if h.startswith("sha256="):
+                      data = z.read(path)
+                      assert digest(data) == h and len(data) == int(size), (whl, path)
+                      checked += 1
+              names = set(z.namelist())
+              tiers = sorted(n.rsplit("/", 1)[-1] for n in names if "/tiers/" in n)
+              print("%-62s %6.1f MB  %4d RECORD  tiers=%s  baseline=%s" % (
+                  os.path.basename(whl), os.path.getsize(whl) / 1048576, checked,
+                  tiers, "torch/lib/libtorch_cpu.so" in names))
+              if "-2-" in whl or "-3-" in whl:
+                  assert "torch/lib/libtorch_cpu.so" not in names, whl
+                  assert {"v80.zip", "v82.zip", "v86.zip", "index.json"} <= set(tiers), whl
+                  assert "torch/_cpu_select.py" in names, whl
+              if "-3-" in whl:
+                  assert not any(n.startswith(("torch/_inductor/", "torch/_dynamo/",
+                                               "torch/onnx/")) for n in names), whl
+          print("all wheels verified")
+          PY
+
+      - name: Checksums and notes
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum *.whl > SHA256SUMS && cat SHA256SUMS)
+          cp ci/release/NOTES-torch-2.15.0-android.md NOTES.md
+
+      - name: Upload assets to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            gh release upload "$TAG" dist/*.whl dist/SHA256SUMS --clobber && break
+            echo "retry $attempt"; sleep 15
+          done
+          gh release edit "$TAG" --notes-file NOTES.md
+          gh release view "$TAG" --json assets \
+            -q '.assets[] | "\(.name)\t\(.size)\t\(.state)"'
+
+      - name: Keep a copy as a workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: torch-2.15.0-release-wheels
+          path: dist/
+          retention-days: 7
