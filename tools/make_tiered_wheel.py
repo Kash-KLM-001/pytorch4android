@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Pack per-CPU arm64 builds of libtorch_cpu.so into one installable wheel.
 
-The input wheel already contains the baseline (v80) `torch/lib/libtorch_cpu.so`
-and is a perfectly normal wheel.  This script adds:
+The input wheel is a normal torch wheel.  This script removes its unpacked
+`torch/lib/libtorch_cpu.so` and replaces it with one zip per tier:
 
     torch/_cpu_select.py          first-import tier picker (see ci/android/)
-    torch/lib/tiers/v82.zip       ARMv8.2 +dotprod +fp16 build
-    torch/lib/tiers/v86.zip       ARMv8.6 +i8mm +bf16 build
+    torch/lib/tiers/v80.zip       ARMv8.0 baseline (A53/A57/A72/A73)
+    torch/lib/tiers/v82.zip       ARMv8.2 +dotprod +fp16
+    torch/lib/tiers/v86.zip       ARMv8.6 +i8mm +bf16
     torch/lib/tiers/index.json    sha256 of each tier
 
 Tier zips are STORED (not recompressed) inside the wheel: they are already
 deflated, so the download is the sum of the parts.  On the first `import torch`
 the phone's /proc/cpuinfo is checked; if a tier above baseline is supported it
-is extracted over libtorch_cpu.so and every tier zip is deleted.  The baseline
-stays as an ordinary file, so read-only installs still work.
+is extracted to libtorch_cpu.so and every tier zip is deleted.  The install
+directory must be writable (Termux and app-private site-packages are).
 
     python tools/make_tiered_wheel.py base.whl \
         --tier v82=libtorch_cpu-v82.so --tier v86=libtorch_cpu-v86.so \
@@ -71,9 +72,11 @@ def main():
     tiers = {}
     for spec in args.tier:
         name, _, path = spec.partition("=")
-        if name not in ("v82", "v86"):
-            sys.exit("unknown tier %r (expected v82 or v86)" % name)
+        if name not in ("v80", "v82", "v86"):
+            sys.exit("unknown tier %r (expected v80, v82 or v86)" % name)
         tiers[name] = path
+    if "v80" not in tiers:
+        sys.exit("--tier v80=... is required: there is no unpacked baseline")
 
     zin = zipfile.ZipFile(args.wheel)
     entries = {i.filename: i for i in zin.infolist()}
@@ -84,7 +87,11 @@ def main():
     record_name = record_name[0]
 
     drop = ("torch/_inductor/", "torch/_dynamo/", "torch/onnx/") if args.lite else ()
+    # every tier is shipped as a zip, so the unpacked baseline is removed and
+    # extracted again by torch/_cpu_select.py on first import
     keep = [n for n in entries if n != record_name
+            and n != "torch/lib/libtorch_cpu.so"
+            and not n.startswith("torch/lib/tiers/")
             and not any(n.startswith(p) for p in drop)]
 
     new_init = patch_init(zin.read(init_name).decode()).encode()

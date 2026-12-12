@@ -1,16 +1,18 @@
 """Pick the right libtorch_cpu.so for this phone on first import.
 
-The wheel ships one `torch/lib/tiers/<tier>.zip` per ARM ISA tier:
+The wheel ships one `torch/lib/tiers/<tier>.zip` per ARM ISA tier and no
+unpacked `libtorch_cpu.so`: the matching tier is extracted on first import.
 
     v80   ARMv8.0-A              Cortex-A53/A57/A72/A73 (Helio P, SDM6xx)
     v82   ARMv8.2-A +dotprod +fp16  Cortex-A55/A75/A76/A77/A78, Kryo 385+
     v86   ARMv8.6-A +dotprod +fp16 +i8mm +bf16  Cortex-X1+/A710+, SD 8 Gen 1+
 
-`activate()` runs before torch._C is imported: it reads /proc/cpuinfo, and if
-the phone supports a tier above the baseline it extracts that tier over
-`torch/lib/libtorch_cpu.so` (which the wheel ships as a plain v80 build, so a
-read-only install still works).  `prune()` then deletes the tier zips the
-phone cannot use.
+`activate()` runs before torch._C is imported: it reads /proc/cpuinfo,
+streams `torch/lib/tiers/<tier>.zip` to `torch/lib/libtorch_cpu.so`
+(sha256-checked), and records the choice.  `prune()` then deletes all tier
+zips, including the one that was just extracted.  The install directory must
+be writable; if extraction fails the import fails with a clear message rather
+than loading the wrong instruction set.
 
 Tiers are chosen from the intersection of the Features lines of every core:
 the Android scheduler may run a thread on any core, so a big-core-only
@@ -117,17 +119,12 @@ def activate():
         if not os.path.isdir(_TIERSDIR):
             return
         dest = os.path.join(_LIBDIR, "libtorch_cpu.so")
-        if want != "v80":
-            zp = os.path.join(_TIERSDIR, want + ".zip")
-            if os.path.isfile(zp):
-                already = False
-                try:
-                    with open(_MARKER) as fh:
-                        already = fh.read().split()[0] == want
-                except (OSError, IndexError):
-                    pass
-                if not already or not os.path.isfile(dest):
-                    _extract(zp, dest)
+        zp = os.path.join(_TIERSDIR, want + ".zip")
+        # The zip only exists until prune() runs, so "zip present" means
+        # either a first import or a reinstall that restored it: extract
+        # both times.  After prune this costs nothing.
+        if os.path.isfile(zp):
+            _extract(zp, dest)
         try:
             with open(_MARKER, "w") as fh:
                 fh.write("%s %s\n" % (want, vendor()))

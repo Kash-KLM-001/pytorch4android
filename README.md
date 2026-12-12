@@ -284,20 +284,25 @@ Instead, one wheel carries the baseline library plus one compressed zip per
 higher tier:
 
 ```
-torch/lib/libtorch_cpu.so          ARMv8.0 baseline (also the fallback)
+torch/lib/tiers/v80.zip            ARMv8.0 baseline (A53/A57/A72/A73)
 torch/lib/tiers/v82.zip            ARMv8.2 +dotprod +fp16
 torch/lib/tiers/v86.zip            ARMv8.6 +dotprod +fp16 +i8mm +bf16
 torch/lib/tiers/index.json         sha256 of each tier
 torch/_cpu_select.py               first-import selector
 ```
 
+There is no unpacked `libtorch_cpu.so` in the wheel: one of the three zips is
+extracted to `torch/lib/libtorch_cpu.so` on first import, so the download and
+the final install only ever hold one built library.
+
 On the first `import torch`, `_cpu_select.activate()` intersects the
 `Features:` lines of every core in `/proc/cpuinfo` (so a big-core-only
 instruction can never SIGILL on a little core), picks the highest supported
-tier, streams that zip over `libtorch_cpu.so`, verifies its sha256, and
-records the choice in `torch/lib/.cpu_tier`. After `torch._C` has loaded,
-`prune()` deletes the tier zips. A read-only install simply keeps the v80
-baseline.
+tier, streams that zip to `torch/lib/libtorch_cpu.so`, verifies its sha256,
+and records the choice in `torch/lib/.cpu_tier`. After `torch._C` has loaded,
+`prune()` deletes all three zips. Site-packages must be writable; if it is
+read-only the import fails with a clear message instead of loading the wrong
+instruction set.
 
 The vendor name is irrelevant: Qualcomm, MediaTek/Helio, Exynos and Tensor all
 use ARM cores, and the split is by instruction set, not by brand.
@@ -305,8 +310,8 @@ use ARM cores, and the split is by instruction set, not by brand.
 | wheel | download | installed, first import | after prune |
 |---|---|---|---|
 | full, single tier | 63.4 MB | 300 MB | 300 MB |
-| full, 3 tiers | 131.1 MB | 368 MB (300 + 67.8 MB of zips) | 300 MB |
-| lite, 3 tiers | 126.8 MB | 350 MB | ~254 MB |
+| full, 3 tiers | 130.9 MB | 283 MB, ~402 MB while extracting | 300 MB |
+| lite, 3 tiers | 126.7 MB | 237 MB, ~356 MB while extracting | ~254 MB |
 
 Lite drops `torch/_inductor`, `torch/_dynamo` and `torch/onnx`
 (`torch.compile` and ONNX export stop working). Add `--no-cache-dir` to pip to
