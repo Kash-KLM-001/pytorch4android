@@ -15,6 +15,22 @@ relocatable wheel. No source build.
 
 **File:** `dist/torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl`
 
+## Releases
+
+Four wheels are published at
+[`torch-2.15.0-android`](https://github.com/Kash-KLM-001/pytorch4android/releases/tag/torch-2.15.0-android):
+
+| asset | download | installed | content |
+|---|---|---|---|
+| `torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl` | 63.4 MB | 300 MB | vanilla, one generic ARMv8 library |
+| `torch-2.15.0-1-...whl` | 59.0 MB | 254 MB | lite (no `_inductor`/`_dynamo`/`onnx`) |
+| `torch-2.15.0-2-...whl` | 129.9 MB | 298 MB after first import | tiered full, self-selects v80/v82/v86 |
+| `torch-2.15.0-3-...whl` | 125.5 MB | ~254 MB after first import | tiered lite |
+
+`SHA256SUMS` covers all four. The wheels are assembled and uploaded by
+[`.github/workflows/publish-release.yml`](.github/workflows/publish-release.yml)
+because a 60-130 MB upload from the phone dies at `uploads.github.com`.
+
 ## Install
 
 ```bash
