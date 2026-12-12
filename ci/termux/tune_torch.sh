@@ -28,23 +28,26 @@ import re, sys
 p = sys.argv[1]
 s = open(p).read()
 
-flags = (
-    "-DCMAKE_C_FLAGS_RELEASE=-O3;-march=armv8-a+simd\n"
-    "-DCMAKE_CXX_FLAGS_RELEASE=-O3;-march=armv8-a+simd"
-)
-
+hook = "termux_step_pre_configure() {"
+if hook not in s:
+    sys.exit("termux_step_pre_configure() not found; recipe changed upstream")
 if "-DMI_NO_OPT_ARCH=ON" not in s:
     sys.exit("MI_NO_OPT_ARCH not found; recipe changed upstream")
 
-# replace the MI_NO_OPT_ARCH line with the tuned release flags.
-# NOTE: TERMUX_PKG_EXTRA_CONFIGURE_ARGS is expanded unquoted, so a value with
-# a space would split into two argv entries. CMake lists (";") keep it one
-# token and still expand to "-O3 -march=armv8-a+simd" in the compile line.
-s = s.replace("-DMI_NO_OPT_ARCH=ON", flags, 1)
+# Drop the flag that disables arch-specific code in the mobile interpreter.
+s = s.replace("-DMI_NO_OPT_ARCH=ON", "", 1)
 
-# make sure our flags are the last -O/-march on the command line
-if "-DCMAKE_CXX_FLAGS_RELEASE" not in s:
-    sys.exit("failed to inject release flags")
+# Append the tuned flags to CFLAGS/CXXFLAGS inside pre_configure instead of
+# passing -DCMAKE_*_FLAGS_RELEASE through TERMUX_PKG_EXTRA_CONFIGURE_ARGS:
+# that variable is expanded unquoted, so a value containing spaces is split,
+# and a CMake list keeps the ";" which the shell then runs as a command
+# separator ("-march=armv8-a+simd: not found").
+inject = (
+    hook + "\n"
+    "\tCFLAGS+=\" -O3 -march=armv8-a+simd\"\n"
+    "\tCXXFLAGS+=\" -O3 -march=armv8-a+simd\""
+)
+s = s.replace(hook, inject, 1)
 
 open(p, "w").write(s)
 print("tuned:", p)
