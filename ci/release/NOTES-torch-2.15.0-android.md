@@ -37,6 +37,9 @@ torch-2.15.0-[-1-|-2-|-3-]cp3XX-cp3XX-android_24_arm64_v8a.whl
 | tiered full | ✔ | ✔ | ✔ | 129.9 MB | 300 MB after first import |
 | tiered lite | ✔ | ✔ | ✔ | 125.5 MB | ~254 MB after first import |
 
+cp314's plain wheel uses the exact Termux flags; the cp311–cp313 plain wheels
+use the tuned v8.0 build (`-O3`, slightly faster).
+
 The new-ABI wheels are the same files except for the ABI-specific
 `torch/_C*.so`, `libtorch_python.so` and `torch/lib/libpython*` reference, so
 their sizes are within about 1 MB of the cp314 numbers above. `SHA256SUMS`
