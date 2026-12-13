@@ -150,6 +150,9 @@ jobs:
           docker exec termux-package-builder \
             /data/data/com.termux/files/usr/bin/python${{ inputs.py }} \
             -c "import numpy; print(\"numpy\", numpy.__version__)"
+          # keep the interpreter packages in the artifact so the wheel can be
+          # smoke-tested against the exact ABI on a real device
+          cp output/python_[0-9]*.deb output/python-numpy_*.deb "$GITHUB_WORKSPACE/"
 
       - name: Build python-torch in the Termux builder
         env:
@@ -236,4 +239,6 @@ jobs:
             dist/*.whl
             stage/torch/lib/libtorch_cpu.so
             stage/torch/lib/libopenblas.so
+            python_*.deb
+            python-numpy_*.deb
           if-no-files-found: error
