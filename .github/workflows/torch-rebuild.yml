@@ -171,14 +171,18 @@ jobs:
             cat >> packages/python-numpy/build.sh <<'EONP'
 
           termux_step_make_install() {
-                  local src dst
+                  local src base dst
                   src=$(ls "$TERMUX_PKG_SRCDIR"/dist/*.whl | head -n1)
+                  base=$(basename "$src")
+                  # meson-python tags the wheel android_aarch64 (the real ABI),
+                  # but the 3.11/3.12 interpreter tells crossenv its target is
+                  # linux-aarch64, so pip refuses android_aarch64 by filename.
+                  # Same aarch64 binary; install under the tag pip accepts.
+                  dst="${base/android_aarch64.whl/linux_aarch64.whl}"
                   mkdir -p "$TERMUX_PKG_TMPDIR/wheels"
-                  dst="$TERMUX_PKG_TMPDIR/wheels/$(basename "$src")"
-                  dst="${dst%-android_aarch64.whl}-linux_aarch64.whl"
-                  cp "$src" "$dst"
-                  echo "installing $dst"
-                  pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$dst"
+                  cp "$src" "$TERMUX_PKG_TMPDIR/wheels/$dst"
+                  echo "installing $TERMUX_PKG_TMPDIR/wheels/$dst"
+                  pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$TERMUX_PKG_TMPDIR/wheels/$dst"
           }
           EONP
           fi
@@ -245,10 +249,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq patchelf
-          P="$PWD/root/data/data/com.termux/files/usr/lib/python${PYVER}/site-packages"
-          test -d "$P/torch" || { echo "torch not in the deb"; exit 1; }
-          TORCH_SITE_PACKAGES="$P" \
+          deb=$(ls /tmp/tp/output/python-torch_*.deb | head -1)
+          echo "deb: $deb"
+          rm -rf root && mkdir -p root
+          dpkg-deb -x "$deb" root
+          # find the site-packages dir the deb installed into (deb prefix may
+          # differ between packagers; don't hardcode a Termux path here)
+          P=$(find root -type d -path '*/lib/python*/site-packages' | head -1)
+          test -d "$P/torch" || { echo "torch not in the deb $deb"; exit 1; }
+          # every dep that -I installed lives in the builder sysroot (tlib)
           TERMUX_LIB="$PWD/tlib" \
+          TORCH_SITE_PACKAGES="$P" \
           STAGE="$PWD/stage" \
           OUT="$PWD/dist" \
           PYVER="$PYVER" \

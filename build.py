@@ -22,10 +22,16 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # ABIs; the extension suffix and wheel tag follow from it.
 PYVER = os.environ.get("PYVER", "3.14")
 PYTAG = PYVER.replace(".", "")
-# Env overrides let CI repack a tree extracted from a fresh python-torch deb.
-P = os.environ.get("TORCH_SITE_PACKAGES") or os.path.join(
-    ROOT, f"root/data/data/com.termux/files/usr/lib/python{PYVER}/site-packages")
-TERMUX_LIB = os.environ.get("TERMUX_LIB") or "/data/data/com.termux/files/usr/lib"
+# The directories below MUST be provided by the caller via environment
+# variables — this repacker is intentionally not tied to any one runtime
+# (Termux, a custom Android Python, a chroot, ...).  Point them at wherever
+# the extracted python-torch deb and its dependency libs live.
+P = os.environ.get("TORCH_SITE_PACKAGES")  # site-packages containing torch/
+TERMUX_LIB = os.environ.get("TERMUX_LIB")   # dir hosting libtorch_cpu.so etc.
+if not P:
+    raise SystemExit("set TORCH_SITE_PACKAGES to the torch site-packages directory")
+if not TERMUX_LIB:
+    raise SystemExit("set TERMUX_LIB to the directory hosting the shared libraries")
 STAGE = os.environ.get("STAGE") or os.path.join(ROOT, "stage")
 DEPS = os.environ.get("DEPS") or os.path.join(ROOT, "deps")
 OUT = os.environ.get("OUT") or os.path.join(ROOT, "dist")
