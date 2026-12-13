@@ -122,15 +122,25 @@ jobs:
           # The 3.13 recipe bootstraps a matching host python itself; 3.11/3.12
           # assume the CI image still ships one.  Insert the call so crossenv
           # gets a python of exactly the requested version.
+          #
+          # 3.11's setup.py finds extension headers only through the paths in
+          # sysconfig CPPFLAGS, and the recipe adds just the NDK sysroot, so
+          # _bz2/_curses/_lzma/_sqlite3/_ssl are silently not built (the
+          # post_massage check then aborts).  Point it at the Termux prefix.
           python3 - <<'EOP'
+          import os
           p = "packages/python/build.sh"
           s = open(p).read()
           if "termux_setup_build_python" not in s:
               needle = "termux_step_pre_configure() {\n"
               assert needle in s, "no pre_configure"
-              s = s.replace(needle, needle + "\ttermux_setup_build_python\n", 1)
+              extra = "\ttermux_setup_build_python\n"
+              if os.environ["PYVER"] == "3.11":
+                  extra += '\tCPPFLAGS+=" -I$TERMUX_PREFIX/include"\n'
+                  extra += '\tLDFLAGS+=" -L$TERMUX_PREFIX/lib"\n'
+              s = s.replace(needle, needle + extra, 1)
               open(p, "w").write(s)
-              print("inserted termux_setup_build_python")
+              print("patched termux_step_pre_configure")
           EOP
 
           # no tk/tkinter: tk now depends on python (dependency cycle) and torch
@@ -150,6 +160,27 @@ jobs:
                    -e 's|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=784db1dcdab56bf0517743e746dfb0f885fc68d948aba86eeec2cba234bdf1c0|' \
                    packages/python-numpy/build.sh
             grep -E '^TERMUX_PKG_(VERSION|SHA256)=' packages/python-numpy/build.sh
+          fi
+
+          # meson-python tags the numpy wheel android_aarch64 (the real ABI),
+          # but a 3.11/3.12 interpreter tells crossenv that its target is
+          # linux-aarch64 (only 3.13+ reports Android), so pip refuses the
+          # wheel by filename.  It is the same aarch64 binary; install a copy
+          # under the tag pip will accept.
+          if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
+            cat >> packages/python-numpy/build.sh <<'EONP'
+
+          termux_step_make_install() {
+                  local src dst
+                  src=$(ls "$TERMUX_PKG_SRCDIR"/dist/*.whl | head -n1)
+                  mkdir -p "$TERMUX_PKG_TMPDIR/wheels"
+                  dst="$TERMUX_PKG_TMPDIR/wheels/$(basename "$src")"
+                  dst="${dst%-android_aarch64.whl}-linux_aarch64.whl"
+                  cp "$src" "$dst"
+                  echo "installing $dst"
+                  pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$dst"
+          }
+          EONP
           fi
 
           install_deb() {
