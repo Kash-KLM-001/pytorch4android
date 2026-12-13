@@ -13,23 +13,34 @@
 Repacked from Termux's `python-torch 2.15.0` (aarch64, bionic) into a
 relocatable wheel. No source build.
 
-**File:** `dist/torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl`
+**Files:** `dist/torch-2.15.0[-1|-2|-3]-cp3XX-cp3XX-android_24_arm64_v8a.whl`
+for CPython 3.11, 3.12, 3.13 and 3.14.
 
 ## Releases
 
-Four wheels are published at
-[`torch-2.15.0-android`](https://github.com/Kash-KLM-001/pytorch4android/releases/tag/torch-2.15.0-android):
+Sixteen wheels are published at
+[`torch-2.15.0-android`](https://github.com/Kash-KLM-001/pytorch4android/releases/tag/torch-2.15.0-android)
+— four variants for each supported CPython ABI:
 
-| asset | download | installed | content |
+| variant | download (cp314) | installed | content |
 |---|---|---|---|
-| `torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl` | 63.4 MB | 300 MB | vanilla, one generic ARMv8 library |
-| `torch-2.15.0-1-...whl` | 59.0 MB | 254 MB | lite (no `_inductor`/`_dynamo`/`onnx`) |
-| `torch-2.15.0-2-...whl` | 129.9 MB | 298 MB after first import | tiered full, self-selects v80/v82/v86 |
-| `torch-2.15.0-3-...whl` | 125.5 MB | ~254 MB after first import | tiered lite |
+| `torch-2.15.0-cp3XX-...whl` | 63.4 MB | 300 MB | vanilla, one generic ARMv8 library |
+| `torch-2.15.0-1-cp3XX-...whl` | 59.0 MB | 254 MB | lite (no `_inductor`/`_dynamo`/`onnx`) |
+| `torch-2.15.0-2-cp3XX-...whl` | 129.9 MB | 298 MB after first import | tiered full, self-selects v80/v82/v86 |
+| `torch-2.15.0-3-cp3XX-...whl` | 125.5 MB | ~254 MB after first import | tiered lite |
 
-`SHA256SUMS` covers all four. The wheels are assembled and uploaded by
+Replace `cp3XX` with the interpreter's ABI tag: `cp311`, `cp312`, `cp313` or
+`cp314`. New-ABI wheels differ only in the ABI-specific files, so sizes are
+within ~1 MB of the cp314 numbers.
+
+**No cp310 wheel exists:** PyTorch 2.15's `pyproject.toml` says
+`requires-python = ">=3.11"`, so 3.10 cannot be supported.
+
+`SHA256SUMS` covers all sixteen assets. The wheels are assembled and uploaded by
 [`.github/workflows/publish-release.yml`](.github/workflows/publish-release.yml)
-because a 60-130 MB upload from the phone dies at `uploads.github.com`.
+(cp314) and [`.github/workflows/publish-abi.yml`](.github/workflows/publish-abi.yml)
+(cp311–cp313), because a 60-130 MB upload from the phone dies at
+`uploads.github.com`.
 
 ## Install
 
@@ -213,20 +224,21 @@ path; this wheel is for *Python* on the phone.
 ## "Any Android IDE" — the honest limit
 
 A wheel is a Python artifact, not an IDE feature. It installs where a
-**bionic CPython 3.14** runs `pip`:
+**bionic CPython** with the matching version runs `pip`:
 
 | Runtime | Works? | Why |
 |---|---|---|
-| Termux / Termux-based editors (Acode, Squircle, any editor that shells out to `python`) | yes | bionic CPython 3.14, `android-24-arm64_v8a` |
-| Pydroid 3 | no | Python 3.13, different ABI, does not export CPython symbols |
+| Termux / Termux-based editors (Acode, Squircle, any editor that shells out to `python`) | yes | bionic CPython 3.14 → `cp314` wheels |
+| Pydroid 3 | cp313 wheel only | its embedded Python 3.13, if it exports/ships `libpython3.13.so` |
+| QPython | depends on its Python version | check `sys.version_info[:2]` in its console, then use that ABI |
 | Chaquopy (Android Studio plugin) | no | its own CPython + its own wheel repo |
 | UserLAnd / Debian PRoot | no | glibc, not bionic |
 
 There is no single binary that satisfies all of them: each runtime embeds
-a different CPython build with a different ABI and symbol set. Also,
-`cp314-cp314` is required — a genuine `abi3` (cp38+) torch wheel is
-impossible because PyTorch 2.15 needs Python ≥3.11, uses no
-`Py_LIMITED_API`, and `torch_python` is pybind11 bound to non-stable
+a different CPython build with a different ABI and symbol set. That is why
+cp311/cp312/cp313/cp314 wheels are published instead of one. Also, a genuine
+`abi3` (cp38+) torch wheel is impossible because PyTorch 2.15 needs Python
+≥3.11, uses no `Py_LIMITED_API`, and `torch_python` is pybind11 bound to
 non-stable CPython C++ APIs.
 
 ## Rebuilt in GitHub Actions (nothing is compiled on the phone)
@@ -281,14 +293,27 @@ result into a wheel:
 
 | input | meaning |
 |---|---|
+| `py=3.14` | CPython ABI to build against (3.14, 3.13, 3.12, 3.11) |
 | `tune=vanilla` | exact Termux flags (reproducible rebuild of the wheel) |
 | `tune=tuned` | `-O3`, `-march=armv8-a+simd` (v8.0 baseline, faster than `-Oz`) |
 | `tune=v82` | `-O3 -march=armv8.2-a+dotprod+fp16` |
 | `tune=v86` | `-O3 -march=armv8.6-a+dotprod+fp16+i8mm+bf16` |
 | `openblas=dynamic` | bundle the all-phones libopenblas above |
 
+For `py≠3.14` the workflow first swaps in the matching historical
+`packages/python` recipe (and builds it plus numpy for the target), so the whole
+Termux crossenv — host Python, `TERMUX_PYTHON_HOME`, wheel postinstall — is
+retargeted at that ABI. numpy is pinned to 2.3.5 for 3.11 because 2.5.5 requires
+Python ≥3.12.
+
 The three tune variants are ABI-identical: same source, same feature switches,
 only `-march` differs, so their `libtorch_cpu.so` files are interchangeable.
+
+They are also CPython-independent: the libraries list `libpython3.14.so` as
+`NEEDED` but resolve **zero** CPython symbols (`nm -D -u` and the relocation
+table only show C++ names containing "Py"). So the three 3.14 tier libraries
+are reused for every ABI after `patchelf --remove-needed libpython3.14.so`,
+which is why each new ABI needs one torch build, not four.
 
 It uploads `torch-2.15.0-*.whl`, `libtorch_cpu.so` and `libopenblas.so`.
 

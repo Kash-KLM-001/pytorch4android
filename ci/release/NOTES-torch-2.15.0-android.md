@@ -1,19 +1,46 @@
 PyTorch **2.15.0** compiled from source for **aarch64 Android (bionic, API 24+)**, built entirely in GitHub Actions. No compilation on the phone.
 
-Runtime: **Termux** with CPython 3.14 (`pkg install python`). Every wheel is
-`cp314` and needs `libpython3.14.so`; Pydroid 3 / QPython ship older CPython
-(3.11/3.12) and cannot load them.
+Wheels are published for **CPython 3.11, 3.12, 3.13 and 3.14**. Install the one
+that matches the interpreter you run:
+
+```bash
+python -c "import sys; print(sys.version_info[:2])"
+```
+
+Termux currently ships CPython 3.14 (`pkg install python`), so Termux users want
+the `cp314` wheels. Pydroid 3 / QPython embed older CPython; match their console
+output (`cp311`, `cp312` or `cp313`).
+
+> **CPython 3.10 is not supported and no cp310 wheel exists.** PyTorch 2.15
+> declares `requires-python = ">=3.11"` upstream
+> ([`pyproject.toml`](https://github.com/pytorch/pytorch/blob/v2.15.0/pyproject.toml)),
+> so 3.10 was already dropped before this release. The oldest possible wheel is
+> `cp311`.
 
 ## Assets
 
-| wheel | download | installed | notes |
-|---|---|---|---|
-| `torch-2.15.0-cp314-cp314-android_24_arm64_v8a.whl` | 63.4 MB | 300 MB | vanilla Termux flags, one generic ARMv8 library |
-| `torch-2.15.0-1-cp314-cp314-android_24_arm64_v8a.whl` | 59.0 MB | 254 MB | lite: no `torch/_inductor`, `torch/_dynamo`, `torch/onnx` |
-| `torch-2.15.0-2-cp314-cp314-android_24_arm64_v8a.whl` | ~131 MB | 300 MB after first import | tiered full, picks the phone's ISA |
-| `torch-2.15.0-3-cp314-cp314-android_24_arm64_v8a.whl` | ~127 MB | ~254 MB after first import | tiered lite |
+All wheels share one naming scheme; only the ABI tag and the leading build tag
+differ:
 
-`SHA256SUMS` covers all four.
+```
+torch-2.15.0-[-1-|-2-|-3-]cp3XX-cp3XX-android_24_arm64_v8a.whl
+               ^^  ^^  ^^
+               |   |   +-- 3: tiered lite
+               |   +------ 2: tiered full
+               +---------- 1: lite (none: plain full)
+```
+
+| variant | cp311 | cp312 | cp313 | cp314 | installed |
+|---|---|---|---|---|---|
+| full | ✔ | ✔ | ✔ | 63.4 MB | 300 MB |
+| lite | ✔ | ✔ | ✔ | 59.0 MB | 254 MB |
+| tiered full | ✔ | ✔ | ✔ | 129.9 MB | 300 MB after first import |
+| tiered lite | ✔ | ✔ | ✔ | 125.5 MB | ~254 MB after first import |
+
+The new-ABI wheels are the same files except for the ABI-specific
+`torch/_C*.so`, `libtorch_python.so` and `torch/lib/libpython*` reference, so
+their sizes are within about 1 MB of the cp314 numbers above. `SHA256SUMS`
+covers all sixteen assets.
 
 Lite disables `torch.compile` and ONNX export only; `import torch`, training,
 JIT, autograd, `torch.distributed` and `torch.testing` keep working.
@@ -22,7 +49,7 @@ JIT, autograd, `torch.distributed` and `torch.testing` keep working.
 
 ```bash
 pkg install python ninja cmake
-python -m pip install --no-deps --no-cache-dir ./torch-2.15.0-....whl
+python -m pip install --no-deps --no-cache-dir ./torch-2.15.0....whl
 python -m pip install typing_extensions
 python -c "import torch; print(torch.__version__)"
 ```
