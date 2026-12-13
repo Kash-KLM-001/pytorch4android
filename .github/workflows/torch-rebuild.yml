@@ -83,6 +83,7 @@ jobs:
         if: inputs.py != '3.14'
         env:
           CI: "true"
+          PYVER: ${{ inputs.py }}
         run: |
           set -euo pipefail
           cd /tmp/tp
@@ -129,6 +130,16 @@ jobs:
                  -e 's/ _tkinter / /' \
                  packages/python/build.sh
 
+          # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
+          # release for the 3.11 build (same meson/_core layout, so the torch
+          # recipe finds its headers unchanged)
+          if [ "$PYVER" = "3.11" ]; then
+            sed -i -e 's|^TERMUX_PKG_VERSION=.*|TERMUX_PKG_VERSION="2.3.5"|' \
+                   -e 's|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=784db1dcdab56bf0517743e746dfb0f885fc68d948aba86eeec2cba234bdf1c0|' \
+                   packages/python-numpy/build.sh
+            grep -E '^TERMUX_PKG_(VERSION|SHA256)=' packages/python-numpy/build.sh
+          fi
+
           install_deb() {
             # install a freshly built .deb into the builder sysroot, as builder
             rm -rf /tmp/debroot && mkdir -p /tmp/debroot
@@ -140,16 +151,16 @@ jobs:
 
           ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" python
           ls -l output/python_[0-9]*.deb
+          # the container is x86_64, so inspect the package instead of running it
+          dpkg-deb -c output/python_[0-9]*.deb | grep -q "bin/python${PYVER}\$"
           install_deb output/python_[0-9]*.deb
-          docker exec termux-package-builder \
-            /data/data/com.termux/files/usr/bin/python${{ inputs.py }} --version
 
           ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" python-numpy
           ls -l output/python-numpy_*.deb
+          pytag="${PYVER//./}"
+          dpkg-deb -c output/python-numpy_*.deb | grep -q "site-packages/numpy/__init__.py\$"
+          dpkg-deb -c output/python-numpy_*.deb | grep -q "_multiarray_umath.cpython-${pytag}-"
           install_deb output/python-numpy_*.deb
-          docker exec termux-package-builder \
-            /data/data/com.termux/files/usr/bin/python${{ inputs.py }} \
-            -c "import numpy; print(\"numpy\", numpy.__version__)"
           # keep the interpreter packages in the artifact so the wheel can be
           # smoke-tested against the exact ABI on a real device
           cp output/python_[0-9]*.deb output/python-numpy_*.deb "$GITHUB_WORKSPACE/"
