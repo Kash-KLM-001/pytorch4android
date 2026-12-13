@@ -18,22 +18,26 @@ Strategy
 import base64, hashlib, io, lzma, os, shutil, struct, subprocess, sys, tarfile, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+# CPython the wheel is built for.  CI sets PYVER=3.13/3.12/3.11 for the other
+# ABIs; the extension suffix and wheel tag follow from it.
+PYVER = os.environ.get("PYVER", "3.14")
+PYTAG = PYVER.replace(".", "")
 # Env overrides let CI repack a tree extracted from a fresh python-torch deb.
 P = os.environ.get("TORCH_SITE_PACKAGES") or os.path.join(
-    ROOT, "root/data/data/com.termux/files/usr/lib/python3.14/site-packages")
+    ROOT, f"root/data/data/com.termux/files/usr/lib/python{PYVER}/site-packages")
 TERMUX_LIB = os.environ.get("TERMUX_LIB") or "/data/data/com.termux/files/usr/lib"
 STAGE = os.environ.get("STAGE") or os.path.join(ROOT, "stage")
 DEPS = os.environ.get("DEPS") or os.path.join(ROOT, "deps")
 OUT = os.environ.get("OUT") or os.path.join(ROOT, "dist")
 VER = "2.15.0"
 TAG_PLAT = "android_24_arm64_v8a"
-WHEEL_NAME = f"torch-{VER}-cp314-cp314-{TAG_PLAT}.whl"
+WHEEL_NAME = f"torch-{VER}-cp{PYTAG}-cp{PYTAG}-{TAG_PLAT}.whl"
 
 # Libraries that must come from the OS / host interpreter, never bundled.
 SYSTEM = {
     "libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so",
     "libstdc++.so", "libGLESv2.so", "libEGL.so", "libvulkan.so",
-    "libz.so", "libz.so.1", "libpython3.14.so", "libpython3.so",
+    "libz.so", "libz.so.1", f"libpython{PYVER}.so", "libpython3.so",
     "libOpenSLES.so", "libjnigraphics.so", "libcamera2ndk.so",
 }
 
@@ -235,8 +239,8 @@ def main():
             "Wheel-Version: 1.0\n"
             "Generator: pytorch4android-repack\n"
             "Root-Is-Purelib: false\n"
-            f"Tag: cp314-cp314-{TAG_PLAT}\n"
-            "Tag: cp314-cp314-android_aarch64\n"
+            f"Tag: cp{PYTAG}-cp{PYTAG}-{TAG_PLAT}\n"
+            f"Tag: cp{PYTAG}-cp{PYTAG}-android_aarch64\n"
         )
 
     records = []

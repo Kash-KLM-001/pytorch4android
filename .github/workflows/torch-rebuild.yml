@@ -24,13 +24,18 @@ on:
         type: choice
         default: dynamic
         options: [dynamic, a53, generic, stock]
+      py:
+        description: "CPython ABI to build against (torch 2.15 needs >=3.11)"
+        type: choice
+        default: "3.14"
+        options: ["3.14", "3.13", "3.12", "3.11"]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: torch 2.15.0 (${{ inputs.tune }}, openblas=${{ inputs.openblas }})
+    name: torch 2.15.0 (py${{ inputs.py }}, ${{ inputs.tune }}, openblas=${{ inputs.openblas }})
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -74,6 +79,78 @@ jobs:
           chmod +x ci/termux/tune_torch.sh
           ./ci/termux/tune_torch.sh /tmp/tp ${{ inputs.tune }}
 
+      - name: Build CPython ${{ inputs.py }} and numpy for the target
+        if: inputs.py != '3.14'
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          cd /tmp/tp
+          # The builder's host-python setup and TERMUX_PYTHON_VERSION are both
+          # derived from packages/python/build.sh, so swapping that one recipe
+          # retargets the whole toolchain (crossenv, site-packages path, wheel
+          # postinstall) at the requested CPython.
+          case "${{ inputs.py }}" in
+            3.13) sha=9a7a2fa5ad3b134acd975f6b13d142d02737d782 ;;
+            3.12) sha=860d189e7280b1bc49a30c62a08d80509250193d ;;
+            3.11) sha=2cb1f4277481e4c6a74d39f057580c82adadf372 ;;
+            *) echo "unknown python ${{ inputs.py }}"; exit 2 ;;
+          esac
+          git fetch --depth 1 origin "$sha"
+          rm -rf packages/python
+          git checkout FETCH_HEAD -- packages/python
+
+          # the current scripts look for this exact patch name when they build
+          # the host python; older recipes number it differently
+          if [ ! -f packages/python/0007-fix-ctypes-util-find_library.patch ]; then
+            mv packages/python/*fix-ctypes-util-find_library.patch \
+               packages/python/0007-fix-ctypes-util-find_library.patch
+          fi
+          # The 3.13 recipe bootstraps a matching host python itself; 3.11/3.12
+          # assume the CI image still ships one.  Insert the call so crossenv
+          # gets a python of exactly the requested version.
+          python3 - <<'EOP'
+          p = "packages/python/build.sh"
+          s = open(p).read()
+          if "termux_setup_build_python" not in s:
+              needle = "termux_step_pre_configure() {\n"
+              assert needle in s, "no pre_configure"
+              s = s.replace(needle, needle + "\ttermux_setup_build_python\n", 1)
+              open(p, "w").write(s)
+              print("inserted termux_setup_build_python")
+          EOP
+
+          # no tk/tkinter: tk now depends on python (dependency cycle) and torch
+          # never imports tkinter, so drop the module requirement as well
+          rm -f packages/python/*.subpackage.sh
+          sed -i -e 's/^TERMUX_PKG_BUILD_DEPENDS=.*/TERMUX_PKG_BUILD_DEPENDS=""/' \
+                 -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
+                 -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
+                 -e 's/ _tkinter / /' \
+                 packages/python/build.sh
+
+          install_deb() {
+            # install a freshly built .deb into the builder sysroot, as builder
+            rm -rf /tmp/debroot && mkdir -p /tmp/debroot
+            dpkg-deb -x "$1" /tmp/debroot
+            docker cp /tmp/debroot/data/. termux-package-builder:/
+            docker exec --user root termux-package-builder \
+              chown -R builder:builder /data/data/com.termux/files/usr
+          }
+
+          ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" python
+          ls -l output/python_[0-9]*.deb
+          install_deb output/python_[0-9]*.deb
+          docker exec termux-package-builder \
+            /data/data/com.termux/files/usr/bin/python${{ inputs.py }} --version
+
+          ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" python-numpy
+          ls -l output/python-numpy_*.deb
+          install_deb output/python-numpy_*.deb
+          docker exec termux-package-builder \
+            /data/data/com.termux/files/usr/bin/python${{ inputs.py }} \
+            -c "import numpy; print(\"numpy\", numpy.__version__)"
+
       - name: Build python-torch in the Termux builder
         env:
           CI: "true"
@@ -103,29 +180,38 @@ jobs:
       - name: Repack the wheel
         env:
           SLIM: "1"
+          PYVER: ${{ inputs.py }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq patchelf
-          P="$PWD/root/data/data/com.termux/files/usr/lib/python3.14/site-packages"
+          P="$PWD/root/data/data/com.termux/files/usr/lib/python${PYVER}/site-packages"
           test -d "$P/torch" || { echo "torch not in the deb"; exit 1; }
           TORCH_SITE_PACKAGES="$P" \
           TERMUX_LIB="$PWD/tlib" \
           STAGE="$PWD/stage" \
           OUT="$PWD/dist" \
+          PYVER="$PYVER" \
           python3 build.py
           ls -l dist/
 
       - name: Verify the wheel
+        env:
+          PYVER: ${{ inputs.py }}
         run: |
           whl=$(ls dist/*.whl | head -1)
-          python3 - "$whl" <<'PY'
+          echo "wheel: $whl"
+          case "$whl" in *"cp${PYVER/./}-cp${PYVER/./}-"*) ;; *) echo "wrong ABI tag"; exit 1;; esac
+          python3 - "$whl" "$PYVER" <<'PY'
           import sys, zipfile
           z = zipfile.ZipFile(sys.argv[1])
           names = z.namelist()
+          ext = "torch/_C.cpython-" + sys.argv[2].replace(".", "") + "-aarch64-linux-android.so"
           print("files:", len(names))
-          for must in ("torch/__init__.py", "torch/_C.cpython-314-aarch64-linux-android.so",
+          for must in ("torch/__init__.py", ext,
                        "torch/lib/libtorch_cpu.so", "torch/lib/libopenblas.so"):
               print(("ok  " if must in names else "MISS"), must)
+              if must not in names:
+                  raise SystemExit(1)
           import hashlib
           print("sha256:", hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())
           PY
@@ -137,6 +223,7 @@ jobs:
             echo "### torch 2.15.0 rebuilt for Android"
             echo ""
             echo "- wheel: $(basename "$whl"), $(stat -c%s "$whl") bytes"
+            echo "- python: ${{ inputs.py }}"
             echo "- tune: ${{ inputs.tune }}"
             echo "- openblas: ${{ inputs.openblas }}"
             echo "- $(strings -a stage/torch/lib/libopenblas.so | grep -m1 '^OpenBLAS [0-9]')"
@@ -144,7 +231,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: torch-2.15.0-android-${{ inputs.tune }}-openblas-${{ inputs.openblas }}
+          name: torch-2.15.0-android-py${{ inputs.py }}-${{ inputs.tune }}-openblas-${{ inputs.openblas }}
           path: |
             dist/*.whl
             stage/torch/lib/libtorch_cpu.so
