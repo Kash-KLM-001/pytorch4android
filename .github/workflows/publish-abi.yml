@@ -1,0 +1,218 @@
+name: publish-abi
+
+# Assemble and publish the four wheels for one extra CPython ABI.
+#
+# A torch build is needed per Python ABI only for the ABI-specific pieces
+# (`_C.cpython-XY-....so`, `libtorch_python.so`, the pure-Python tree).  The
+# three `libtorch_cpu.so` CPU tiers are CPython-independent: they link
+# libpython3.14.so but call zero CPython symbols, so `patchelf
+# --remove-needed` makes the same tier libraries usable for every ABI.
+#
+# So: one torch-rebuild run for the ABI + the three 3.14 tier builds already
+# in the release -> plain, lite, tiered-full and tiered-lite wheels.
+#
+# Asset naming (same scheme as cp314):
+#   torch-2.15.0-cpXY-cpXY-android_24_arm64_v8a.whl      full
+#   torch-2.15.0-1-cpXY-cpXY-android_24_arm64_v8a.whl    lite
+#   torch-2.15.0-2-cpXY-cpXY-android_24_arm64_v8a.whl    tiered full
+#   torch-2.15.0-3-cpXY-cpXY-android_24_arm64_v8a.whl    tiered lite
+
+on:
+  workflow_dispatch:
+    inputs:
+      py:
+        description: "CPython ABI to publish"
+        type: choice
+        default: "3.13"
+        options: ["3.13", "3.12", "3.11"]
+      abi_run:
+        description: "run id of the torch-rebuild build for this ABI"
+        required: true
+      v80_run:
+        description: "run id of the tuned (ARMv8.0) build"
+        default: "48965822069"
+      v82_run:
+        description: "run id of the v8.2 build"
+        default: "48966354375"
+      v86_run:
+        description: "run id of the v8.6 build"
+        default: "48966359683"
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  TAG: torch-2.15.0-android
+  DIST: torch-2.15.0
+
+jobs:
+  publish:
+    name: assemble and publish cp${{ inputs.py }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the wheel tag
+        run: |
+          set -euo pipefail
+          tag="${PY//./}"
+          echo "P=$tag" >> "$GITHUB_ENV"
+          echo "PLAT=cp$tag-cp$tag-android_24_arm64_v8a" >> "$GITHUB_ENV"
+          echo "ART=torch-2.15.0-android-py$PY-tuned-openblas-dynamic" >> "$GITHUB_ENV"
+        env:
+          PY: ${{ inputs.py }}
+
+      - name: Download the ABI build and the three tier builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -rf art && mkdir -p art
+          for pair in "abi:${{ inputs.abi_run }}" \
+                      "v80:${{ inputs.v80_run }}" \
+                      "v82:${{ inputs.v82_run }}" \
+                      "v86:${{ inputs.v86_run }}"; do
+            name=${pair%%:*}; run=${pair##*:}
+            echo "== $name: run $run"
+            for attempt in 1 2 3 4; do
+              if [ "$name" = abi ]; then
+                gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$ART" -D "art/$name" && break
+              else
+                gh run download "$run" -R "$GITHUB_REPOSITORY" -D "art/$name" && break
+              fi
+              echo "retry $attempt"; sleep 10
+            done
+          done
+          find art -name '*.whl' -o -path '*stage/torch/lib/libtorch_cpu.so' | sort
+
+      - name: Strip the 3.14 libpython dependency from the tier libraries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq patchelf binutils
+          L80=$(find art/v80 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L82=$(find art/v82 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L86=$(find art/v86 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          test -n "$L80" && test -n "$L82" && test -n "$L86"
+          for f in "$L80" "$L82" "$L86"; do
+            echo "== $f"
+            readelf -d "$f" | grep -E 'NEEDED.*libpython' || true
+            for lib in $(readelf -d "$f" | sed -n 's/.*Shared library: \[\(libpython[0-9.]*\.so\)\]/\1/p'); do
+              patchelf --remove-needed "$lib" "$f"
+              echo "removed NEEDED $lib"
+            done
+            # the library must not need any Python ABI ...
+            if readelf -d "$f" | grep -q 'libpython'; then
+              echo "still needs libpython"; exit 1
+            fi
+            # ... and must not call plain CPython symbols (C++ names with "Py" are fine)
+            if nm -D --undefined-only "$f" | awk '{print $2}' | grep -Eq '^_?Py'; then
+              echo "undefined CPython symbols:"; exit 1
+            fi
+            echo "ok: no libpython dependency, no CPython symbols"
+          done
+
+      - name: Assemble the four wheels
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ABI=$(find art/abi -name '*.whl' | head -1)
+          L80=$(find art/v80 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L82=$(find art/v82 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          L86=$(find art/v86 -path '*stage/torch/lib/libtorch_cpu.so' | head -1)
+          test -n "$ABI" && test -n "$L80" && test -n "$L82" && test -n "$L86"
+          ls -l "$ABI" "$L80" "$L82" "$L86"
+
+          cp "$ABI" "dist/$DIST-$PLAT.whl"
+          python3 tools/slim_wheel.py "dist/$DIST-$PLAT.whl" \
+                  -o "dist/$DIST-1-$PLAT.whl"
+          python3 tools/make_tiered_wheel.py "dist/$DIST-$PLAT.whl" \
+                  --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" \
+                  -o "dist/$DIST-2-$PLAT.whl"
+          python3 tools/make_tiered_wheel.py "dist/$DIST-$PLAT.whl" \
+                  --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" --lite \
+                  -o "dist/$DIST-3-$PLAT.whl"
+          ls -l dist
+
+      - name: Verify wheels (names, RECORD, tiers, ABI)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, glob, hashlib, os, zipfile
+          from packaging.tags import Tag
+          from packaging.utils import parse_wheel_filename, canonicalize_name
+
+          py = os.environ["PLAT"].split("-")[0][2:]          # 313
+          plat = os.environ["PLAT"]
+          ext = "torch/_C.cpython-%s-aarch64-linux-android.so" % py
+          want = {Tag("cp%s" % py, "cp%s" % py, "android_24_arm64_v8a")}
+
+          def digest(data):
+              return "sha256=" + base64.urlsafe_b64encode(
+                  hashlib.sha256(data).digest()).rstrip(b"=").decode()
+
+          for whl in sorted(glob.glob("dist/*.whl")):
+              name, version, build, tags = parse_wheel_filename(os.path.basename(whl))
+              assert canonicalize_name(name) == "torch", whl
+              assert tags == want, (whl, tags)
+              z = zipfile.ZipFile(whl)
+              assert z.testzip() is None
+              rec = [n for n in z.namelist() if n.endswith(".dist-info/RECORD")][0]
+              checked = 0
+              for line in z.read(rec).decode().splitlines():
+                  if not line:
+                      continue
+                  path, h, size = line.rsplit(",", 2)
+                  if h.startswith("sha256="):
+                      data = z.read(path)
+                      assert digest(data) == h and len(data) == int(size), (whl, path)
+                      checked += 1
+              names = set(z.namelist())
+              assert ext in names, (whl, ext)
+              wheel_meta = [n for n in names if n.endswith(".dist-info/WHEEL")][0]
+              meta = z.read(wheel_meta).decode()
+              assert "Tag: cp%s-cp%s-android_24_arm64_v8a" % (py, py) in meta, whl
+              tiers = sorted(n.rsplit("/", 1)[-1] for n in names if "/tiers/" in n)
+              print("%-64s %6.1f MB  %4d RECORD  tiers=%s" % (
+                  os.path.basename(whl), os.path.getsize(whl) / 1048576, checked, tiers))
+              if "-2-" in whl or "-3-" in whl:
+                  assert "torch/lib/libtorch_cpu.so" not in names, whl
+                  assert {"v80.zip", "v82.zip", "v86.zip", "index.json"} <= set(tiers), whl
+                  assert "torch/_cpu_select.py" in names, whl
+              if "-3-" in whl:
+                  assert not any(n.startswith(("torch/_inductor/", "torch/_dynamo/",
+                                               "torch/onnx/")) for n in names), whl
+              if not build:
+                  assert "torch/lib/libtorch_cpu.so" in names, whl
+          print("all wheels verified for cp%s" % py)
+          PY
+
+      - name: Merge checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p old
+          gh release download "$TAG" -p SHA256SUMS -D old || true
+          if [ -f old/SHA256SUMS ]; then
+            grep -v -- "-$PLAT\.whl" old/SHA256SUMS > merged || true
+          else
+            : > merged
+          fi
+          (cd dist && sha256sum *.whl) >> merged
+          sort -k2 merged > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+
+      - name: Upload assets to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            gh release upload "$TAG" dist/*.whl dist/SHA256SUMS --clobber && break
+            echo "retry $attempt"; sleep 15
+          done
+          gh release view "$TAG" --json assets \
+            -q '.assets[] | "\(.name)\t\(.size)\t\(.state)"'
