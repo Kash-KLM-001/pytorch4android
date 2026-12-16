@@ -20,7 +20,7 @@ deps=$(readelf -d "$so" | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF); print $NF}')
 echo "$deps"
 for d in $deps; do
   case "$d" in
-    libc.so|libm.so|libdl.so|liblog.so|libunwind.so) ;;
+    libc.so|libm.so|libdl.so|liblog.so|libunwind.so|libz.so) ;;
     *) echo "!! unexpected dependency: $d"; fail=1 ;;
   esac
 done
