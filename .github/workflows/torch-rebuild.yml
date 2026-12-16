@@ -121,35 +121,24 @@ jobs:
           EOP
           # The 3.13 recipe already calls termux_setup_build_python in its own
           # pre_configure (CI image has python3.14, need 3.13 for crossenv).
-          # Ubuntu 24.04 already ships python3.12 (and python3.11 in universe),
-          # so we do NOT need to build a host python for 3.11/3.12 — crossenv
-          # can use the system python directly.
-          #
-          # 3.11's setup.py finds extension headers only through the paths in
-          # sysconfig CPPFLAGS, and the recipe adds just the NDK sysroot, so
-          # _bz2/_curses/_lzma/_sqlite3/_ssl are silently not built (the
-          # post_massage check then aborts).  Point it at the Termux prefix
-          # WITHOUT building a host python (that breaks at generate-posix-vars).
+          # For 3.11/3.12 we need to insert the same call so crossenv gets a
+          # host python of exactly the requested version (cp313 proved this
+          # works; the earlier generate-posix-vars failure was a patch-ordering
+          # issue, now fixed by making the ctypes host patch optional).
           python3 - <<'EOP'
           import os
           p = "packages/python/build.sh"
           s = open(p).read()
-          if "termux_setup_build_python" not in s and os.environ["PYVER"] == "3.13":
-              # Only 3.13 needs the host-python bootstrap (recipe doesn't have it)
+          if "termux_setup_build_python" not in s:
               needle = "termux_step_pre_configure() {\n"
               assert needle in s, "no pre_configure"
-              s = s.replace(needle, needle + "\ttermux_setup_build_python\n", 1)
-              open(p, "w").write(s)
-              print("inserted termux_setup_build_python for 3.13")
-          # Point 3.11 at the Termux prefix for extension headers (_bz2 etc.)
-          if os.environ["PYVER"] == "3.11":
-              needle = "termux_step_pre_configure() {\n"
-              assert needle in s, "no pre_configure"
-              extra = '\tCPPFLAGS+=" -I$TERMUX_PREFIX/include"\n'
-              extra += '\tLDFLAGS+=" -L$TERMUX_PREFIX/lib"\n'
+              extra = "\ttermux_setup_build_python\n"
+              if os.environ["PYVER"] == "3.11":
+                  extra += '\tCPPFLAGS+=" -I$TERMUX_PREFIX/include"\n'
+                  extra += '\tLDFLAGS+=" -L$TERMUX_PREFIX/lib"\n'
               s = s.replace(needle, needle + extra, 1)
               open(p, "w").write(s)
-              print("added Termux prefix paths for 3.11")
+              print("inserted termux_setup_build_python for PYVER=" + os.environ["PYVER"])
           EOP
 
           # no tk/tkinter: tk now depends on python (dependency cycle) and torch
