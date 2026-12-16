@@ -77,13 +77,13 @@ jobs:
 
           cp "$VAN" "dist/$DIST-$PLAT.whl"
           python3 tools/slim_wheel.py "dist/$DIST-$PLAT.whl" \
-                  -o "dist/$DIST-1-$PLAT.whl"
+                  -o "dist/$DIST-lite-$PLAT.whl"
           python3 tools/make_tiered_wheel.py "$TUNE" \
                   --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" \
-                  -o "dist/$DIST-2-$PLAT.whl"
+                  -o "dist/$DIST-tieredfull-$PLAT.whl"
           python3 tools/make_tiered_wheel.py "$TUNE" \
                   --tier "v80=$L80" --tier "v82=$L82" --tier "v86=$L86" --lite \
-                  -o "dist/$DIST-3-$PLAT.whl"
+                  -o "dist/$DIST-tieredlite-$PLAT.whl"
           ls -l dist
 
       - name: Verify wheels (names, RECORD, tiers, dropped baseline)
@@ -117,11 +117,11 @@ jobs:
               print("%-62s %6.1f MB  %4d RECORD  tiers=%s  baseline=%s" % (
                   os.path.basename(whl), os.path.getsize(whl) / 1048576, checked,
                   tiers, "torch/lib/libtorch_cpu.so" in names))
-              if "-2-" in whl or "-3-" in whl:
+              if "tiered" in whl:
                   assert "torch/lib/libtorch_cpu.so" not in names, whl
                   assert {"v80.zip", "v82.zip", "v86.zip", "index.json"} <= set(tiers), whl
                   assert "torch/_cpu_select.py" in names, whl
-              if "-3-" in whl:
+              if "tieredlite" in whl:
                   assert not any(n.startswith(("torch/_inductor/", "torch/_dynamo/",
                                                "torch/onnx/")) for n in names), whl
           print("all wheels verified")
