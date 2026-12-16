@@ -45,7 +45,7 @@ EOF
 # Keep the LAPACK part fast but small-phone friendly:
 #  -O3 for the C/f2c code, no semantic interposition so internal BLAS calls
 #  bind locally instead of through the PLT.
-cflags="-O3 -fPIC -fno-semantic-interposition -lz"
+cflags="-O3 -fPIC -fno-semantic-interposition "
 
 cmake -S "$src" -B "$bdir" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
@@ -63,7 +63,8 @@ cmake -S "$src" -B "$bdir" -G Ninja \
   -DNO_AFFINITY=1 \
   -DUSE_OPENMP=OFF \
   -DBUILD_TESTING=OFF \
-  -DBUILD_DOCS=OFF
+  -DBUILD_DOCS=OFF \
+  -DCMAKE_SHARED_LINKER_FLAGS="-lz"
 
 cmake --build "$bdir" -j "$jobs"
 
