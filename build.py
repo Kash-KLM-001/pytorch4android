@@ -148,6 +148,16 @@ def main():
                 print("copy", pkg)
                 shutil.copytree(src, os.path.join(STAGE, pkg), symlinks=True)
 
+    # ---- Pydroid compatibility symlink ---------------------------------------
+    # Pydroid 3 looks for `torch/_c.cpython-313.so` instead of the standard
+    # `torch/_C.cpython-313-aarch64-linux-android.so`.  Create a symlink so
+    # `import torch` works on Pydroid without renaming the real extension.
+    real_c = os.path.join(STAGE, "torch", f"_C.cpython-{PYTAG}-aarch64-linux-android.so")
+    link_c = os.path.join(STAGE, "torch", f"_c.cpython-{PYTAG}.so")
+    if os.path.isfile(real_c) and not os.path.exists(link_c):
+        os.symlink(os.path.basename(real_c), link_c)
+        print("symlink", os.path.basename(link_c), "->", os.path.basename(real_c))
+
     # ---- extra top-level packages written for this repack ----------------
     # (torch_android/gpu.py etc.); refreshed on every build, including REUSE=1.
     extra = os.path.join(ROOT, "extra")
@@ -230,6 +240,40 @@ def main():
                 print("  slim: drop torch/" + rel)
                 shutil.rmtree(p, ignore_errors=True)
 
+    # ---- strip CUDA (phone has no GPU, saves ~20 MB) ------------------------
+    if os.environ.get("KEEP_CUDA", "0") != "1":
+        cuda_dirs = [
+            "torch/cuda",
+            "torch/backends/cuda",
+            "torch/backends/cudnn",
+            "torch/backends/cusparselt",
+            "torch/_inductor/codegen/cuda",
+            "torch/distributed/_nccl4py",
+        ]
+        cuda_files = [
+            "torch/_inductor/cudagraph_trees.py",
+            "torch/_inductor/cudagraph_utils.py",
+            "torch/distributed/_symmetric_memory/_nccl.py",
+            "torch/distributed/_transport/_cuda_stream.py",
+            "torch/fx/passes/backends/cudagraphs.py",
+            "torch/testing/_internal/common_cuda.py",
+            "torch/_dynamo/backends/cudagraphs.py",
+            "torch/_higher_order_ops/cudagraph_conditional_nodes.py",
+            "torch/_C/_cudnn.pyi",
+            "torch/_C/_cusparselt.pyi",
+            "torch/utils/_cuda_debug.py",
+        ]
+        for rel in cuda_dirs:
+            p = os.path.join(STAGE, rel)
+            if os.path.isdir(p):
+                print("  strip-cuda: drop", rel)
+                shutil.rmtree(p, ignore_errors=True)
+        for rel in cuda_files:
+            p = os.path.join(STAGE, rel)
+            if os.path.isfile(p):
+                print("  strip-cuda: drop", rel)
+                os.remove(p)
+
     # ---- build the wheel --------------------------------------------------
     dist = os.path.join(STAGE, f"torch-{VER}.dist-info")
     shutil.rmtree(dist, ignore_errors=True)
@@ -240,6 +284,14 @@ def main():
     shutil.copy2(os.path.join(meta_src, "top_level.txt"), os.path.join(dist, "top_level.txt"))
     if os.path.isdir(os.path.join(meta_src, "licenses")):
         shutil.copytree(os.path.join(meta_src, "licenses"), os.path.join(dist, "licenses"))
+
+    # Bundle our own license and third-party notices inside .dist-info so
+    # downstream tools (pip, importlib.metadata) can surface them.
+    for fname in ("LICENSE", "THIRD-PARTY-NOTICES.txt"):
+        src = os.path.join(ROOT, fname)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(dist, fname))
+
     with open(os.path.join(dist, "WHEEL"), "w") as fh:
         fh.write(
             "Wheel-Version: 1.0\n"
@@ -264,10 +316,21 @@ def main():
     with zipfile.ZipFile(whl, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for fp in files:
             arc = os.path.relpath(fp, STAGE).replace(os.sep, "/")
-            z.write(fp, arc)
-            h = hashlib.sha256(open(fp, "rb").read()).digest()
-            digest = base64.urlsafe_b64encode(h).rstrip(b"=").decode()
-            records.append(f"{arc},sha256={digest},{os.path.getsize(fp)}")
+            if os.path.islink(fp):
+                # Store symlink as a symlink zip entry (Pydroid compatibility)
+                import stat, time
+                zinfo = zipfile.ZipInfo(arc, date_time=time.localtime(time.time())[:6])
+                zinfo.external_attr = (stat.S_IFLNK | 0o777) << 16
+                target = os.readlink(fp)
+                z.writestr(zinfo, target)
+                h = hashlib.sha256(target.encode()).digest()
+                digest = base64.urlsafe_b64encode(h).rstrip(b"=").decode()
+                records.append(f"{arc},sha256={digest},{len(target)}")
+            else:
+                z.write(fp, arc)
+                h = hashlib.sha256(open(fp, "rb").read()).digest()
+                digest = base64.urlsafe_b64encode(h).rstrip(b"=").decode()
+                records.append(f"{arc},sha256={digest},{os.path.getsize(fp)}")
         rec = f"torch-{VER}.dist-info/RECORD"
         records.append(f"{rec},,")
         z.writestr(rec, "\n".join(records) + "\n")

@@ -408,3 +408,32 @@ code and the Python package.
 Licensing: this repo's scripts are MIT (see `LICENSE`). The repacked wheel
 contains PyTorch (BSD-3-Clause) and Termux-built dependencies under their own
 licenses; nothing is recompiled, only repackaged.
+
+## License & Attribution
+
+The wheel redistributes binaries built from Termux's `python-torch` package
+(PyTorch 2.15.0, aarch64 Android bionic API 24+). Those binaries are licensed
+under PyTorch's **BSD 3-Clause License** (see `LICENSE` Section B and
+`THIRD-PARTY-NOTICES.txt`). The packaging scripts, CI workflows, tools, and
+documentation in this repository are licensed under the **MIT License**
+(see `LICENSE` Section A).
+
+Bundled shared libraries and their licenses:
+
+| Library | License |
+|---------|---------|
+| PyTorch (`libtorch_cpu.so`, `libc10.so`, `libtorch_python.so`, …) | BSD 3-Clause |
+| OpenBLAS (`libopenblas.so`) | BSD-style |
+| LLVM libc++ (`libc++_shared.so`) | Apache-2.0 WITH LLVM-exception |
+| Protocol Buffers (`libprotobuf.so`) | BSD 3-Clause |
+| Abseil C++ (`libabsl_*.so`) | Apache-2.0 |
+| libandroid-execinfo (`libandroid-execinfo.so`) | BSD 3-Clause |
+
+**Disclaimer:** This project is **not affiliated with or endorsed by Meta,
+Platform Technologies, Inc., PyTorch, or Termux**. PyTorch is a trademark of
+Meta Platforms, Inc. Termux is maintained by the Termux project. This project
+merely repackages Termux's `python-torch` binaries into a pip-installable
+wheel for Android aarch64.
+
+See `LICENSE` for full license texts and `THIRD-PARTY-NOTICES.txt` for
+complete third-party copyright and attribution notices.
