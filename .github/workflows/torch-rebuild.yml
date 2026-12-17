@@ -148,6 +148,7 @@ jobs:
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
                  -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
                  -e 's/ _tkinter / /' \
+                 -e 's/ _ssl / /' \
                  packages/python/build.sh
 
           # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
