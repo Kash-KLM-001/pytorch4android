@@ -148,8 +148,15 @@ jobs:
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
                  -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
                  -e 's/ _tkinter / /' \
-                 -e 's/ _ssl / /' \
                  packages/python/build.sh
+
+          # OpenSSL 3.x made ASN1_OCTET_STRING opaque, but Python 3.11/3.12's
+          # _ssl.c accesses its internals.  Disable _ssl entirely (torch doesn't
+          # need it) so the host-python build doesn't fail on _ssl.c.
+          if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
+            rm -f packages/python/Modules/_sslmodule.c
+            echo "removed _sslmodule.c for PYVER=$PYVER"
+          fi
 
           # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
           # release for the 3.11 build (same meson/_core layout, so the torch
