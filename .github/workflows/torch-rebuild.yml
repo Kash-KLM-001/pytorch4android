@@ -150,12 +150,39 @@ jobs:
                  -e 's/ _tkinter / /' \
                  packages/python/build.sh
 
-          # OpenSSL 3.x made ASN1_OCTET_STRING opaque, but Python 3.11/3.12's
-          # _ssl.c accesses its internals.  Disable _ssl entirely (torch doesn't
-          # need it) so the host-python build doesn't fail on _ssl.c.
+          # OpenSSL 3.x made ASN1_OCTET_STRING / ASN1_IA5STRING opaque, but
+          # Python 3.11/3.12's _ssl.c accesses their internals directly.
+          # Patch _ssl.c to use OpenSSL 3.x accessor functions so TLS/SSL
+          # works without downgrading OpenSSL.
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
-            rm -f packages/python/Modules/_sslmodule.c
-            echo "removed _sslmodule.c for PYVER=$PYVER"
+            python3 - <<'EOP'
+import re
+p = "packages/python/Modules/_sslmodule.c"
+s = open(p).read()
+orig = s
+
+# Add compatibility #define after openssl includes
+if "PYTHON_OPENSSL3_COMPAT" not in s:
+    marker = "#include <openssl/ssl.h>"
+    if marker in s:
+        s = s.replace(marker, marker + "\n/* Python 3.11/3.12 + OpenSSL 3.x compat: ASN1 types are opaque */\n#define PYTHON_OPENSSL3_COMPAT 1\n")
+
+# Replace .data access on ASN1_OCTET_STRING/ASN1_IA5STRING pointers with accessor functions
+s = re.sub(r'\b(ASN1_OCTET_STRING\s*\*?\s*)(\w+)\s*->data\b',
+           lambda m: f"ASN1_OCTET_STRING_data({m.group(2)})", s)
+s = re.sub(r'\b(ASN1_OCTET_STRING\s*\*?\s*)(\w+)\s*->length\b',
+           lambda m: f"ASN1_OCTET_STRING_length({m.group(2)})", s)
+s = re.sub(r'\b(ASN1_IA5STRING\s*\*?\s*)(\w+)\s*->data\b',
+           lambda m: f"ASN1_IA5STRING_data({m.group(2)})", s)
+s = re.sub(r'\b(ASN1_IA5STRING\s*\*?\s*)(\w+)\s*->length\b',
+           lambda m: f"ASN1_IA5STRING_length({m.group(2)})", s)
+
+if s != orig:
+    open(p, "w").write(s)
+    print("patched _sslmodule.c for OpenSSL 3.x compatibility")
+else:
+    print("no changes applied to _sslmodule.c")
+EOP
           fi
 
           # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
