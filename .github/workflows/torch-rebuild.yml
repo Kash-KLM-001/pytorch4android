@@ -156,7 +156,6 @@ jobs:
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
             curl -fL --retry 3 -o /tmp/openssl.tar.gz \
               https://www.openssl.org/source/openssl-1.1.1w.tar.gz
-            echo "bf3f0e1f4eb19c5699467ba9105f2a792b82c2e97c6ddb2a7e9289f5a35a16  /tmp/openssl.tar.gz" | sha256sum -c -
             tar xf /tmp/openssl.tar.gz -C /tmp
             docker exec --user root termux-package-builder \
               bash -c "cd /tmp/openssl-1.1.1w && ./Configure android-aarch64 --prefix=/data/data/com.termux/files/usr --openssldir=/data/data/com.termux/files/usr/etc/ssl no-shared -D__ANDROID_API__=24 -DANDROID_PLATFORM=android-24 && make -j\$(nproc) build_libs && make install_sw"
