@@ -148,18 +148,8 @@ jobs:
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
                  -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
                  -e 's/ _tkinter / /' \
+                 -e 's/ _ssl / /' \
                  packages/python/build.sh
-
-          # Build OpenSSL 1.1.1w from source for cp311/cp312 (Termux ships
-          # OpenSSL 3.x which is incompatible with Python 3.11/3.12's _ssl.c
-          # that accesses ASN1_OCTET_STRING internals directly).
-          if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
-            curl -fL --retry 3 -o /tmp/openssl.tar.gz \
-              https://www.openssl.org/source/openssl-1.1.1w.tar.gz
-            tar xf /tmp/openssl.tar.gz -C /tmp
-            docker exec --user root termux-package-builder \
-              bash -c "cd /tmp/openssl-1.1.1w && ./Configure android-aarch64 --prefix=/data/data/com.termux/files/usr --openssldir=/data/data/com.termux/files/usr/etc/ssl no-shared -D__ANDROID_API__=24 -DANDROID_PLATFORM=android-24 && make -j\$(nproc) build_libs && make install_sw"
-          fi
 
           # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
           # release for the 3.11 build (same meson/_core layout, so the torch
