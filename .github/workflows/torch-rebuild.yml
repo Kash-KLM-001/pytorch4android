@@ -132,8 +132,14 @@ jobs:
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
                  -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
                  -e 's/ _tkinter / /' \
-                 -e 's/ _ssl / /' \
                  packages/python/build.sh
+
+          # Fix OpenSSL 3.x opaque ASN1 types in _ssl.c for Python 3.11/3.12
+          if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
+            cp "${GITHUB_WORKSPACE}/fix-openssl-3.x-asn1-opaque.patch" packages/python/
+            patch -p1 -d packages/python < packages/python/fix-openssl-3.x-asn1-opaque.patch
+          fi
+          fi
 
           if [ "$PYVER" = "3.11" ]; then
             sed -i -e 's|^TERMUX_PKG_VERSION=.*|TERMUX_PKG_VERSION="2.3.5"|' \
