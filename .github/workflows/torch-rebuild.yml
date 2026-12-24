@@ -132,6 +132,7 @@ jobs:
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
                  -e 's/^TERMUX_PKG_SUGGESTS=.*/TERMUX_PKG_SUGGESTS=""/' \
                  -e 's/ _tkinter / /' \
+                 -e 's/ _ssl / /' \
                  packages/python/build.sh
 
           # OpenSSL 3.x makes ASN1_OCTET_STRING opaque; Python 3.11/3.12's
