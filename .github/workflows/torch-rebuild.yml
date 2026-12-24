@@ -134,10 +134,13 @@ jobs:
                  -e 's/ _tkinter / /' \
                  packages/python/build.sh
 
-          # Fix OpenSSL 3.x opaque ASN1 types in _ssl.c for Python 3.11/3.12
+          # OpenSSL 3.x makes ASN1_OCTET_STRING opaque; Python 3.11/3.12's
+          # _ssl.c accesses its internals directly and fails to compile.
+          # Remove _ssl source so setup.py skips it; SSL/TLS can be added
+          # later via 'pip install cryptography' on device.
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
-            cp "${GITHUB_WORKSPACE}/fix-openssl-3.x-asn1-opaque.patch" packages/python/
-            patch -p1 -d packages/python < packages/python/fix-openssl-3.x-asn1-opaque.patch
+            rm -f packages/python/Modules/_sslmodule.c packages/python/Modules/_ssl.c
+            echo "removed _ssl source files for PYVER=$PYVER"
           fi
           fi
 
