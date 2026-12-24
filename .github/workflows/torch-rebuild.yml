@@ -142,7 +142,6 @@ jobs:
             rm -f packages/python/Modules/_sslmodule.c packages/python/Modules/_ssl.c
             echo "removed _ssl source files for PYVER=$PYVER"
           fi
-          fi
 
           if [ "$PYVER" = "3.11" ]; then
             sed -i -e 's|^TERMUX_PKG_VERSION=.*|TERMUX_PKG_VERSION="2.3.5"|' \
