@@ -87,10 +87,6 @@ jobs:
         run: |
           set -euo pipefail
           cd /tmp/tp
-          # The builder's host-python setup and TERMUX_PYTHON_VERSION are both
-          # derived from packages/python/build.sh, so swapping that one recipe
-          # retargets the whole toolchain (crossenv, site-packages path, wheel
-          # postinstall) at the requested CPython.
           case "${{ inputs.py }}" in
             3.13) sha=9a7a2fa5ad3b134acd975f6b13d142d02737d782 ;;
             3.12) sha=860d189e7280b1bc49a30c62a08d80509250193d ;;
@@ -101,10 +97,6 @@ jobs:
           rm -rf packages/python
           git checkout FETCH_HEAD -- packages/python
 
-          # the current scripts look for this exact patch name when they build
-          # the host python; 3.13 stores it under another number and 3.11/3.12
-          # do not carry it at all, so rename it when present and let the host
-          # build skip it otherwise (it only affects ctypes.find_library)
           if ls packages/python/*fix-ctypes-util-find_library.patch >/dev/null 2>&1; then
             mv packages/python/*fix-ctypes-util-find_library.patch \
                packages/python/0007-fix-ctypes-util-find_library.patch
@@ -119,12 +111,6 @@ jobs:
               open(p, "w").write(s)
               print("made the ctypes host patch optional")
           EOP
-          # The 3.13 recipe already calls termux_setup_build_python in its own
-          # pre_configure (CI image has python3.14, need 3.13 for crossenv).
-          # For 3.11/3.12 we need to insert the same call so crossenv gets a
-          # host python of exactly the requested version (cp313 proved this
-          # works; the earlier generate-posix-vars failure was a patch-ordering
-          # issue, now fixed by making the ctypes host patch optional).
           python3 - <<'EOP'
           import os
           p = "packages/python/build.sh"
@@ -141,8 +127,6 @@ jobs:
               print("inserted termux_setup_build_python for PYVER=" + os.environ["PYVER"])
           EOP
 
-          # no tk/tkinter: tk now depends on python (dependency cycle) and torch
-          # never imports tkinter, so drop the module requirement as well
           rm -f packages/python/*.subpackage.sh
           sed -i -e 's/^TERMUX_PKG_BUILD_DEPENDS=.*/TERMUX_PKG_BUILD_DEPENDS=""/' \
                  -e 's/^TERMUX_PKG_RECOMMENDS=.*/TERMUX_PKG_RECOMMENDS=""/' \
@@ -151,9 +135,6 @@ jobs:
                  -e 's/ _ssl / /' \
                  packages/python/build.sh
 
-          # numpy 2.5.5 requires Python >=3.12; pin the last 3.11-compatible
-          # release for the 3.11 build (same meson/_core layout, so the torch
-          # recipe finds its headers unchanged)
           if [ "$PYVER" = "3.11" ]; then
             sed -i -e 's|^TERMUX_PKG_VERSION=.*|TERMUX_PKG_VERSION="2.3.5"|' \
                    -e 's|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=784db1dcdab56bf0517743e746dfb0f885fc68d948aba86eeec2cba234bdf1c0|' \
@@ -161,33 +142,32 @@ jobs:
             grep -E '^TERMUX_PKG_(VERSION|SHA256)=' packages/python-numpy/build.sh
           fi
 
-          # meson-python tags the numpy wheel android_aarch64 (the real ABI),
-          # but a 3.11/3.12 interpreter tells crossenv that its target is
-          # linux-aarch64 (only 3.13+ reports Android), so pip refuses the
-          # wheel by filename.  It is the same aarch64 binary; install a copy
-          # under the tag pip will accept.
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
-            cat >> packages/python-numpy/build.sh <<'EONP'
-
-            termux_step_make_install() {
-                    local src base dst
-                    src=$(ls "$TERMUX_PKG_SRCDIR"/dist/*.whl | head -n1)
-                    base=$(basename "$src")
-                    # meson-python tags the wheel android_aarch64 (the real ABI),
-                    # but the 3.11/3.12 interpreter tells crossenv its target is
-                    # linux-aarch64, so pip refuses android_aarch64 by filename.
-                    # Same aarch64 binary; install under the tag pip accepts.
-                    dst="${base/android_aarch64.whl/linux_aarch64.whl}"
-                    mkdir -p "$TERMUX_PKG_TMPDIR/wheels"
-                    cp "$src" "$TERMUX_PKG_TMPDIR/wheels/$dst"
-                    echo "installing $TERMUX_PKG_TMPDIR/wheels/$dst"
-                    pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$TERMUX_PKG_TMPDIR/wheels/$dst"
-            }
-            EONP
+          python3 - <<'PYEOF'
+          p = "packages/python-numpy/build.sh"
+          s = open(p).read()
+          install_fn = '''
+          termux_step_make_install() {
+              local src base dst
+              src=$(ls "$TERMUX_PKG_SRCDIR"/dist/*.whl | head -n1)
+              base=$(basename "$src")
+              dst="${base/android_aarch64.whl/linux_aarch64.whl}"
+              mkdir -p "$TERMUX_PKG_TMPDIR/wheels"
+              cp "$src" "$TERMUX_PKG_TMPDIR/wheels/$dst"
+              echo "installing $TERMUX_PKG_TMPDIR/wheels/$dst"
+              pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$TERMUX_PKG_TMPDIR/wheels/$dst"
+          }
+          '''
+          if "termux_step_make_install" not in s:
+              s = s.rstrip() + "\n" + install_fn
+              open(p, "w").write(s)
+              print("added termux_step_make_install to python-numpy recipe")
+          else:
+              print("termux_step_make_install already present")
+          PYEOF
           fi
 
           install_deb() {
-            # install a freshly built .deb into the builder sysroot, as builder
             rm -rf /tmp/debroot && mkdir -p /tmp/debroot
             dpkg-deb -x "$1" /tmp/debroot
             docker cp /tmp/debroot/data/. termux-package-builder:/
@@ -197,9 +177,6 @@ jobs:
 
           ./scripts/run-docker.sh ./build-package.sh -I -j"$(nproc)" python
           ls -l output/python_[0-9]*.deb
-          # the container is x86_64, so inspect the package instead of running it
-          # (write the listing to a file: piping into grep -q makes dpkg-deb die
-          # of SIGPIPE and fail the step under pipefail)
           dpkg-deb -c output/python_[0-9]*.deb > /tmp/pyfiles.txt
           grep -q "bin/python${PYVER}\$" /tmp/pyfiles.txt
           install_deb output/python_[0-9]*.deb
@@ -211,8 +188,6 @@ jobs:
           grep -q "site-packages/numpy/__init__.py\$" /tmp/npfiles.txt
           grep -q "_multiarray_umath.cpython-${pytag}-" /tmp/npfiles.txt
           install_deb output/python-numpy_*.deb
-          # keep the interpreter packages in the artifact so the wheel can be
-          # smoke-tested against the exact ABI on a real device
           cp output/python_[0-9]*.deb output/python-numpy_*.deb "$GITHUB_WORKSPACE/"
 
       - name: Build python-torch in the Termux builder
@@ -229,7 +204,6 @@ jobs:
           deb=$(ls /tmp/tp/output/python-torch_*.deb | head -1)
           echo "deb: $deb"
           dpkg-deb -x "$deb" root
-          # every dep that -I installed lives in the builder sysroot
           docker cp termux-package-builder:/data/data/com.termux/files/usr/lib tlib
           ls tlib | wc -l
           du -sh root tlib
@@ -252,11 +226,8 @@ jobs:
           echo "deb: $deb"
           rm -rf root && mkdir -p root
           dpkg-deb -x "$deb" root
-          # find the site-packages dir the deb installed into (deb prefix may
-          # differ between packagers; don't hardcode a Termux path here)
           P=$(find root -type d -path '*/lib/python*/site-packages' | head -1)
           test -d "$P/torch" || { echo "torch not in the deb $deb"; exit 1; }
-          # every dep that -I installed lives in the builder sysroot (tlib)
           TERMUX_LIB="$PWD/tlib" \
           TORCH_SITE_PACKAGES="$P" \
           STAGE="$PWD/stage" \
