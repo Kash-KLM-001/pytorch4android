@@ -136,12 +136,25 @@ jobs:
                  packages/python/build.sh
 
           # OpenSSL 3.x makes ASN1_OCTET_STRING opaque; Python 3.11/3.12's
-          # _ssl.c accesses its internals directly and fails to compile.
-          # Remove _ssl source so setup.py skips it; SSL/TLS can be added
-          # later via 'pip install cryptography' on device.
+          # _ssl.c accesses its internals directly and fails to compile. Remove
+          # the files from the extracted source tree before setup.py discovers modules.
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
-            rm -f packages/python/Modules/_sslmodule.c packages/python/Modules/_ssl.c
-            echo "removed _ssl source files for PYVER=$PYVER"
+            python3 - <<'PYEOF'
+          p = "packages/python/build.sh"
+          s = open(p).read()
+          hook = "termux_step_pre_configure() {"
+          marker = "CI: skip incompatible CPython _ssl module"
+          if marker not in s:
+              assert hook in s, "termux_step_pre_configure() not found in python recipe"
+              injection = (
+                  hook + "\n"
+                  "\t# " + marker + "\n"
+                  '\trm -f "$TERMUX_PKG_SRCDIR/Modules/_sslmodule.c" '
+                  '"$TERMUX_PKG_SRCDIR/Modules/_ssl.c"'
+              )
+              s = s.replace(hook, injection, 1)
+              open(p, "w").write(s)
+          PYEOF
           fi
 
           if [ "$PYVER" = "3.11" ]; then
@@ -153,12 +166,13 @@ jobs:
 
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
           python3 - <<'PYEOF'
+          import re
           p = "packages/python-numpy/build.sh"
           s = open(p).read()
-          install_fn = '''
-          termux_step_make_install() {
+          install_fn = '''termux_step_make_install() {
               local src base dst
-              src=$(ls "$TERMUX_PKG_SRCDIR"/dist/*.whl | head -n1)
+              src=$(find "$TERMUX_PKG_SRCDIR"/dist -maxdepth 1 -type f -name '*.whl' -print -quit)
+              [ -n "$src" ] || { echo "NumPy wheel not found in $TERMUX_PKG_SRCDIR/dist" >&2; return 1; }
               base=$(basename "$src")
               dst="${base/android_aarch64.whl/linux_aarch64.whl}"
               mkdir -p "$TERMUX_PKG_TMPDIR/wheels"
@@ -167,12 +181,13 @@ jobs:
               pip install --no-deps --prefix="$TERMUX_PREFIX" --force-reinstall "$TERMUX_PKG_TMPDIR/wheels/$dst"
           }
           '''
-          if "termux_step_make_install" not in s:
-              s = s.rstrip() + "\n" + install_fn
-              open(p, "w").write(s)
-              print("added termux_step_make_install to python-numpy recipe")
+          pattern = re.compile(r"(?ms)^termux_step_make_install\(\) \{\n.*?^\}")
+          if pattern.search(s):
+              s = pattern.sub(install_fn.rstrip(), s, count=1)
           else:
-              print("termux_step_make_install already present")
+              s = s.rstrip() + "\n\n" + install_fn
+          open(p, "w").write(s)
+          print("replaced python-numpy termux_step_make_install")
           PYEOF
           fi
 
