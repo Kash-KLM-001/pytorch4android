@@ -136,8 +136,7 @@ jobs:
                  packages/python/build.sh
 
           # OpenSSL 3.x makes ASN1_OCTET_STRING opaque; Python 3.11/3.12's
-          # _ssl.c accesses its internals directly and fails to compile. Remove
-          # the files from the extracted source tree before setup.py discovers modules.
+          # _ssl.c accesses its internals directly and fails to compile.
           if [ "$PYVER" = "3.11" ] || [ "$PYVER" = "3.12" ]; then
             python3 - <<'PYEOF'
           p = "packages/python/build.sh"
@@ -149,8 +148,13 @@ jobs:
               injection = (
                   hook + "\n"
                   "\t# " + marker + "\n"
-                  '\trm -f "$TERMUX_PKG_SRCDIR/Modules/_sslmodule.c" '
-                  '"$TERMUX_PKG_SRCDIR/Modules/_ssl.c"'
+                  '\t_ssl_sources="$TERMUX_PKG_SRCDIR/Modules/_sslmodule.c '
+                  '$TERMUX_PKG_SRCDIR/Modules/_ssl.c"\n'
+                  '\tfor _ssl_source in $_ssl_sources; do\n'
+                  '\t\tif [ -f "$_ssl_source" ]; then\n'
+                  '\t\t\tmv "$_ssl_source" "$_ssl_source.ci-disabled"\n'
+                  '\t\tfi\n'
+                  '\tdone'
               )
               s = s.replace(hook, injection, 1)
               open(p, "w").write(s)
@@ -209,8 +213,16 @@ jobs:
           ls -l output/python-numpy_*.deb
           pytag="${PYVER//./}"
           dpkg-deb -c output/python-numpy_*.deb > /tmp/npfiles.txt
-          grep -q "site-packages/numpy/__init__.py\$" /tmp/npfiles.txt
-          grep -q "_multiarray_umath.cpython-${pytag}-" /tmp/npfiles.txt
+          if ! grep -q "site-packages/numpy/__init__.py\$" /tmp/npfiles.txt; then
+            echo "NumPy package is missing site-packages/numpy/__init__.py" >&2
+            cat /tmp/npfiles.txt >&2
+            exit 1
+          fi
+          if ! grep -E -q "_multiarray_umath\\.cpython-${pytag}-[^/]*\\.so" /tmp/npfiles.txt; then
+            echo "NumPy package is missing the CPython ${PYVER} multiarray extension" >&2
+            grep -E 'numpy/.+\\.so' /tmp/npfiles.txt >&2 || true
+            exit 1
+          fi
           install_deb output/python-numpy_*.deb
           cp output/python_[0-9]*.deb output/python-numpy_*.deb "$GITHUB_WORKSPACE/"
 
